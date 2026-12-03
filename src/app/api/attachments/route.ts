@@ -11,6 +11,7 @@ import {
   MAX_FILES_PER_KPI,
 } from '@/lib/storage';
 import { logAudit } from '@/lib/audit';
+import { authorityOver, getChainShape, employeeMayEdit } from '@/lib/approvals';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -26,6 +27,7 @@ export const POST = wrap(async (req: NextRequest) => {
   const file = form.get('file');
   const kpiAssignmentId = String(form.get('kpiAssignmentId') || '');
   const month = String(form.get('month') || '');
+  const kind = String(form.get('kind') || 'EVIDENCE') === 'REVIEW' ? 'REVIEW' : 'EVIDENCE';
 
   if (!(file instanceof File)) throw new ApiError(400, 'file is required.');
   if (!kpiAssignmentId) throw new ApiError(400, 'kpiAssignmentId is required.');
@@ -40,9 +42,27 @@ export const POST = wrap(async (req: NextRequest) => {
   const canSubmit = await canAccessProfile(ctx, assignment.employeeProfileId, true);
   if (!canSubmit) throw new ApiError(403, 'You cannot upload attachments for this employee.');
 
-  const period = await getPeriod(month);
-  const editable = periodIsEditable(period);
-  if (!editable.editable) throw new ApiError(409, editable.reason || 'This month is not editable.');
+  // A review attachment is a reviewer's note to the employee (or to the manager
+  // below Compliance): only someone with review authority over this person may
+  // add one, and it works on an already-submitted KPI and a closed month alike.
+  if (kind === 'REVIEW') {
+    const authority = await authorityOver(
+      {
+        profileId: ctx.profile?.id ?? null,
+        employeeId: ctx.profile?.employeeId ?? null,
+        systemRole: ctx.user.systemRole,
+        perms: ctx.perms,
+      },
+      assignment.employeeProfileId
+    );
+    if (authority.levels.length === 0) {
+      throw new ApiError(403, 'Only a reviewer can attach a file to a rejection.');
+    }
+  } else {
+    const period = await getPeriod(month);
+    const editable = periodIsEditable(period);
+    if (!editable.editable) throw new ApiError(409, editable.reason || 'This month is not editable.');
+  }
 
   const err = validateUploadFile(file.name, file.type || 'application/octet-stream', file.size);
   if (err) throw new ApiError(400, err);
@@ -56,10 +76,29 @@ export const POST = wrap(async (req: NextRequest) => {
       where: {
         kpiAssignmentId_submissionMonth: { kpiAssignmentId, submissionMonth: month },
       },
-      include: { _count: { select: { attachments: true } } },
+      include: { _count: { select: { attachments: { where: { kind } } } } },
     });
-    if (submission?.submissionStatus === 'LOCKED') {
+    if (kind === 'REVIEW' && !submission) {
+      throw new ApiError(409, 'Nothing has been submitted for this KPI yet.');
+    }
+    if (kind === 'EVIDENCE' && submission?.submissionStatus === 'LOCKED') {
       throw new ApiError(409, 'This submission is locked.');
+    }
+    // The employee may add or replace evidence only while the KPI is still theirs
+    // (before the first reviewer has signed it off, or after it was sent back).
+    if (kind === 'EVIDENCE' && submission && submission.submissionStatus !== 'DRAFT') {
+      const a = await authorityOver(
+        {
+          profileId: ctx.profile?.id ?? null,
+          employeeId: ctx.profile?.employeeId ?? null,
+          systemRole: ctx.user.systemRole,
+          perms: ctx.perms,
+        },
+        assignment.employeeProfileId
+      );
+      if (a.levels.length === 0 && !a.isAdmin && !employeeMayEdit(submission, await getChainShape(assignment.employeeProfileId))) {
+        throw new ApiError(409, 'A reviewer has already approved this KPI, so its evidence can no longer be changed.');
+      }
     }
     if (!submission) {
       submission = {
@@ -101,6 +140,7 @@ export const POST = wrap(async (req: NextRequest) => {
         mimeType: file.type || 'application/octet-stream',
         fileSize: file.size,
         checksum,
+        kind,
         data: inlineData,
         uploadedByUserId: ctx.user.id,
       },
@@ -124,6 +164,7 @@ export const POST = wrap(async (req: NextRequest) => {
       originalFileName: result.originalFileName,
       fileSize: result.fileSize,
       uploadedAt: result.uploadedAt,
+      kind: result.kind,
     },
   });
 });

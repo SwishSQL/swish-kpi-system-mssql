@@ -24,6 +24,19 @@ function monthRange(a: any): string {
   return a1 === b1 ? `${a1} only` : `${a1} — ${b1}`;
 }
 
+/**
+ * A new assignment is due for 3 months by default - this month and the next two,
+ * stopping at December because an assignment belongs to one year. Another year
+ * starts at January. "Start/End of year" is still one click away for a KPI that
+ * really is due all year.
+ */
+function defaultRange(year: number): { from: string; to: string } {
+  const now = new Date();
+  if (year !== now.getFullYear()) return { from: '1', to: '3' };
+  const m = now.getMonth() + 1;
+  return { from: String(m), to: String(Math.min(m + 2, 12)) };
+}
+
 export default function AssignmentsTab() {
   const { departments } = useApp();
   const [year, setYear] = useState(new Date().getFullYear());
@@ -48,8 +61,8 @@ export default function AssignmentsTab() {
   const [frequency, setFrequency] = useState(''); // '' = keep each KPI's own
   // Which months the KPI is due in, as 1-12. '' = the whole year, which is how
   // assigning has always behaved. Same month in both = due that month only.
-  const [fromMonth, setFromMonth] = useState('');
-  const [toMonth, setToMonth] = useState('');
+  const [fromMonth, setFromMonth] = useState(() => defaultRange(new Date().getFullYear()).from);
+  const [toMonth, setToMonth] = useState(() => defaultRange(new Date().getFullYear()).to);
   const [assigning, setAssigning] = useState(false);
   const [edit, setEdit] = useState<any>(null);
   // Shown inside the dialog: the page-level message sits behind the dimmed
@@ -59,6 +72,39 @@ export default function AssignmentsTab() {
   const [deleting, setDeleting] = useState<any>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  // Unassign: the KPI stops being theirs from a chosen month; earlier months
+  // keep it, with their scores. Not the same thing as Deactivate.
+  const [unassigning, setUnassigning] = useState<any>(null);
+  const [unassignMonth, setUnassignMonth] = useState('');
+  const [unassignBusy, setUnassignBusy] = useState(false);
+  const [unassignError, setUnassignError] = useState('');
+
+  function openUnassign(a: any) {
+    const d = new Date();
+    const next = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    setUnassignMonth(`${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`);
+    setUnassignError('');
+    setUnassigning(a);
+  }
+
+  async function confirmUnassign() {
+    if (!unassigning) return;
+    setUnassignBusy(true);
+    setUnassignError('');
+    try {
+      const res = await api(`/api/assignments/${unassigning.id}/unassign`, {
+        method: 'POST',
+        body: { effectiveMonth: unassignMonth },
+      });
+      setMsg(`✔ Unassigned ${res.message}`);
+      setUnassigning(null);
+      load();
+    } catch (err: any) {
+      setUnassignError(err.message);
+    } finally {
+      setUnassignBusy(false);
+    }
+  }
 
   async function confirmDelete() {
     if (!deleting) return;
@@ -225,8 +271,8 @@ export default function AssignmentsTab() {
       setEmployeeId('');
       setPickerQ('');
       setFrequency('');
-      setFromMonth('');
-      setToMonth('');
+      setFromMonth(defaultRange(year).from);
+      setToMonth(defaultRange(year).to);
     }
     load();
   }
@@ -281,7 +327,12 @@ export default function AssignmentsTab() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <select className="input" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+        <select className="input" value={year} onChange={(e) => {
+          const y = Number(e.target.value);
+          setYear(y);
+          setFromMonth(defaultRange(y).from);
+          setToMonth(defaultRange(y).to);
+        }}>
           {[year - 2, year - 1, year, year + 1].filter((v, i, a) => a.indexOf(v) === i).sort().map((y) => (
             <option key={y} value={y}>{y}</option>
           ))}
@@ -336,6 +387,9 @@ export default function AssignmentsTab() {
                 <option value="">End of {year}</option>
                 {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
               </select>
+            </div>
+            <div className="text-[11.5px] text-slate-400 pb-2 sm:col-span-full">
+              Default: due for 3 months from this month. Choose "Start of {year}" / "End of {year}" for a KPI that is due all year.
             </div>
             <div className="text-[11.5px] text-slate-400 pb-2">
               {deptFilter
@@ -532,6 +586,15 @@ export default function AssignmentsTab() {
                 {canManage && (
                   <td className="table-td whitespace-nowrap">
                     <button className="btn-secondary btn-xs mr-1" onClick={() => { setEditError(''); setEdit({ ...a }); }}>Edit</button>
+                    {a.isActive && (
+                      <button
+                        className="btn-secondary btn-xs mr-1"
+                        title="Stop this being their KPI from a chosen month - earlier months keep it and its scores"
+                        onClick={() => openUnassign(a)}
+                      >
+                        Unassign
+                      </button>
+                    )}
                     <button
                       className="btn-xs text-red-600 hover:text-red-700 hover:underline mr-1"
                       title="Remove this KPI from this employee"
@@ -573,6 +636,43 @@ export default function AssignmentsTab() {
               <button className="btn-primary" disabled={editSaving}>{editSaving ? 'Saving…' : 'Save'}</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {unassigning && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !unassignBusy && setUnassigning(null)}
+        >
+          <div className="card w-full sm:max-w-md p-5 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">Unassign this KPI from {unassigning.employeeName}?</h3>
+            <div className="mt-3 rounded-md bg-slate-50 border border-slate-200 px-3 py-2 text-[13px] text-slate-700">
+              <span className="font-mono text-[11px] text-slate-400">{unassigning.kpiCode}</span> {unassigning.kpiName}
+            </div>
+            <label className="label mt-3">No longer theirs from</label>
+            <input
+              type="month"
+              className="input w-full"
+              value={unassignMonth}
+              onChange={(e) => setUnassignMonth(e.target.value)}
+            />
+            <p className="text-[12.5px] text-slate-500 mt-3">
+              Every month <b>before</b> this one keeps the KPI with its submitted results and scores, so their history
+              and past scorecards are unchanged. From the chosen month it no longer appears for them, and can be assigned
+              to someone else. If a result is already recorded for that month or later, pick a later month.
+            </p>
+            {unassignError && (
+              <div role="alert" className="mt-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
+                {unassignError}
+              </div>
+            )}
+            <div className="flex gap-2 justify-end mt-4">
+              <button className="btn-secondary" disabled={unassignBusy} onClick={() => setUnassigning(null)}>Cancel</button>
+              <button className="btn-primary" disabled={unassignBusy || !unassignMonth} onClick={confirmUnassign}>
+                {unassignBusy ? 'Working…' : 'Unassign'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

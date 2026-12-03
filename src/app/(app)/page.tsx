@@ -213,7 +213,7 @@ export default function SubmissionsPage() {
         <div className="flex gap-2 w-full sm:w-auto">
           <select className="input !py-1 text-xs flex-1 min-w-0 sm:flex-none" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">All submission statuses</option>
-            {['NOT_STARTED', 'DRAFT', 'SUBMITTED', 'UPDATED', 'LOCKED', 'REOPENED'].map((s) => (
+            {['NOT_STARTED', 'DRAFT', 'SUBMITTED', 'UPDATED', 'LOCKED', 'REJECTED', 'REOPENED'].map((s) => (
               <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
             ))}
           </select>
@@ -452,6 +452,9 @@ function EmployeeCard({
   const [rowBusy, setRowBusy] = useState<Record<string, boolean>>({});
   // The KPI open in the per-row edit dialog, or null.
   const [editRow, setEditRow] = useState<any>(null);
+  // KPIs ticked for a bulk approve/reject, keyed by assignmentId.
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [rejectDlg, setRejectDlg] = useState<null | { rows: any[]; reason: string; files: File[]; busy: boolean; error: string }>(null);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const idemKey = useRef<string>('');
 
@@ -466,10 +469,12 @@ function EmployeeCard({
             : '',
         comment: row.submission?.comment ?? '',
       };
-      a[row.assignmentId] = row.submission?.attachments ?? [];
+      // Files a reviewer attached to a rejection are not the employee's evidence.
+      a[row.assignmentId] = (row.submission?.attachments ?? []).filter((x: any) => x.kind !== 'REVIEW');
     }
     setEntries(e);
     setAttachments(a);
+    setSelected({});
     idemKey.current =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
@@ -542,7 +547,93 @@ function EmployeeCard({
       comment: sub.comment ?? '',
       canKeepApproval: isAdmin,
       resetApproval: !isAdmin,
+      // Changing a result someone else submitted needs a justification.
+      needsReason: (!!sub.canApproveAs || isAdmin) && me?.profile?.id !== emp.profile.id,
+      original: String(sub.actualResult ?? ''),
+      reason: '',
     });
+  }
+
+  const rowEditable = (row: any) =>
+    emp.canSubmit &&
+    (!row.submission ||
+      row.submission.submissionStatus === 'DRAFT' ||
+      !!row.submission.canEdit ||
+      emp.canMarkVacation);
+  const selectedRows = emp.rows.filter(
+    (r: any) => selected[r.assignmentId] && r.submission && (r.submission.canApproveAs || r.submission.canReject)
+  );
+  const selectableRows = emp.rows.filter(
+    (r: any) => r.submission && (r.submission.canApproveAs || r.submission.canReject)
+  );
+
+  async function bulkApprove() {
+    const rows = selectedRows.filter((r: any) => r.submission.canApproveAs);
+    if (rows.length === 0) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await api('/api/submissions/bulk', {
+        body: { action: 'approve', ids: rows.map((r: any) => r.submission.id) },
+      });
+      setMsg(
+        res.failed.length === 0
+          ? { kind: 'ok', text: `Approved ${res.done.length} KPI${res.done.length === 1 ? '' : 's'}.` }
+          : { kind: 'err', text: `Approved ${res.done.length}; ${res.failed.length} could not be: ${res.failed.map((x: any) => x.error).join(' · ')}` }
+      );
+      setSelected({});
+      onSaved();
+    } catch (err: any) {
+      setMsg({ kind: 'err', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openReject(rows: any[]) {
+    setRejectDlg({ rows, reason: '', files: [], busy: false, error: '' });
+  }
+
+  async function submitReject() {
+    const d = rejectDlg;
+    if (!d) return;
+    if (d.reason.trim().length < 3) {
+      setRejectDlg({ ...d, error: 'A reason is required - the person it goes back to needs to know what to fix.' });
+      return;
+    }
+    setRejectDlg({ ...d, busy: true, error: '' });
+    try {
+      const res = await api('/api/submissions/bulk', {
+        body: { action: 'reject', ids: d.rows.map((r: any) => r.submission.id), reason: d.reason.trim() },
+      });
+      const okIds = new Set(res.done.map((x: any) => x.id));
+      const upErrors: string[] = [];
+      for (const r of d.rows) {
+        if (!okIds.has(r.submission.id)) continue;
+        for (const file of d.files) {
+          const form = new FormData();
+          form.append('file', file);
+          form.append('kpiAssignmentId', r.assignmentId);
+          form.append('month', month);
+          form.append('kind', 'REVIEW');
+          try {
+            await api('/api/attachments', { form });
+          } catch (e: any) {
+            upErrors.push(`${r.kpi.code}/${file.name}: ${e.message}`);
+          }
+        }
+      }
+      const failedText = res.failed.length ? ` ${res.failed.length} could not be sent back: ${res.failed.map((x: any) => x.error).join(' · ')}` : '';
+      setMsg({
+        kind: res.failed.length || upErrors.length ? 'err' : 'ok',
+        text: `Sent back ${res.done.length} KPI${res.done.length === 1 ? '' : 's'} with your reason.${failedText}${upErrors.length ? ` Attachment problems: ${upErrors.join(' · ')}` : ''}`,
+      });
+      setRejectDlg(null);
+      setSelected({});
+      onSaved();
+    } catch (err: any) {
+      setRejectDlg({ ...d, busy: false, error: err.message });
+    }
   }
 
   /** Signs off a single KPI, leaving its siblings exactly where they are. */
@@ -588,12 +679,17 @@ function EmployeeCard({
       setMsg({ kind: 'err', text: 'Enter a number for the actual result.' });
       return;
     }
+    if (editRow.needsReason && value !== Number(editRow.original) && editRow.reason.trim().length < 3) {
+      setMsg({ kind: 'err', text: 'A justification is required when you change a result the employee submitted.' });
+      return;
+    }
     setRowBusy((p) => ({ ...p, [editRow.assignmentId]: true }));
     try {
       const res = await api(`/api/submissions/${editRow.submissionId}`, {
         method: 'PATCH',
         body: {
           actualResult: value,
+          ...(editRow.needsReason ? { reason: editRow.reason } : {}),
           comment: editRow.comment,
           ...(editRow.canKeepApproval ? { resetApproval: editRow.resetApproval } : {}),
         },
@@ -705,6 +801,26 @@ function EmployeeCard({
       setMsg({ kind: 'err', text: `Attachment required for: ${noAttach.map((r: any) => r.kpi.code).join(', ')}` });
       return;
     }
+    // A reviewer who changes a number the employee already submitted has to say why.
+    let adjustmentReason: string | undefined;
+    if (emp.canMarkVacation && me?.profile?.id !== emp.profile.id) {
+      const changed = emp.rows.filter(
+        (r: any) =>
+          r.submission &&
+          r.submission.submissionStatus !== 'DRAFT' &&
+          Number(entries[r.assignmentId].actual) !== r.submission.actualResult
+      );
+      if (changed.length > 0) {
+        const why = window.prompt(
+          `You changed ${changed.map((r: any) => r.kpi.code).join(', ')}.\n\nJustification (required - later approvers will see it, with the original figure):`
+        );
+        if (!why || why.trim().length < 3) {
+          setMsg({ kind: 'err', text: 'Not saved - a justification is required when you change a submitted result.' });
+          return;
+        }
+        adjustmentReason = why.trim();
+      }
+    }
     setBusy(true);
     try {
       await api('/api/submissions/submit', {
@@ -712,6 +828,7 @@ function EmployeeCard({
           employeeProfileId: emp.profile.id,
           month,
           idempotencyKey: idemKey.current,
+          adjustmentReason,
           entries: emp.rows.map((r: any) => ({
             kpiAssignmentId: r.assignmentId,
             actualResult: Number(entries[r.assignmentId].actual),
@@ -1008,6 +1125,35 @@ function EmployeeCard({
         </div>
       ) : (
       <>
+      {/* Bulk review: tick KPIs, then approve or reject them together */}
+      {selectableRows.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-slate-100 bg-slate-50/60 text-[12.5px]">
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <input
+              type="checkbox"
+              checked={selectedRows.length === selectableRows.length}
+              onChange={(e) =>
+                setSelected(e.target.checked ? Object.fromEntries(selectableRows.map((r: any) => [r.assignmentId, true])) : {})
+              }
+            />
+            Select all
+          </label>
+          {selectedRows.length > 0 && (
+            <>
+              <span className="text-slate-500">{selectedRows.length} selected</span>
+              <button className="btn-primary btn-xs" disabled={busy} onClick={bulkApprove}>✓ Approve selected</button>
+              <button
+                className="btn-secondary btn-xs !text-red-600 !border-red-200 hover:!bg-red-50"
+                disabled={busy}
+                onClick={() => openReject(selectedRows)}
+              >
+                ✕ Reject selected…
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Mobile: one card per KPI */}
       <div className="lg:hidden divide-y divide-slate-100">
         {emp.rows.map((row: any) => {
@@ -1039,7 +1185,7 @@ function EmployeeCard({
               </div>
 
               <div className="mt-2.5 flex items-center gap-2">
-                {emp.canSubmit ? (
+                {rowEditable(row) ? (
                   <input
                     type="number"
                     inputMode="decimal"
@@ -1064,13 +1210,13 @@ function EmployeeCard({
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <AttachButton
-                  canEdit={emp.canSubmit}
+                  canEdit={rowEditable(row)}
                   attachments={vm.atts}
                   onUpload={(files) => uploadFiles(row.assignmentId, files)}
                   uploading={!!uploading[row.assignmentId]}
                 />
                 <ClearButton
-                  show={emp.canSubmit}
+                  show={rowEditable(row)}
                   hasResult={!!row.submission}
                   busy={!!clearing[row.assignmentId]}
                   onClear={() => clearRow(row)}
@@ -1089,6 +1235,8 @@ function EmployeeCard({
                 {vm.perf && <span className={`badge ${PERF_BADGE[vm.perf]}`}>{PERF_LABEL[vm.perf]}</span>}
               </div>
 
+              <ReviewNote row={row} />
+
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <RowActions
                   row={row}
@@ -1096,6 +1244,9 @@ function EmployeeCard({
                   onEdit={() => openRowEdit(row)}
                   onApprove={() => approveRow(row)}
                   onRevert={() => revertRow(row)}
+                  onReject={() => openReject([row])}
+                  selected={!!selected[row.assignmentId]}
+                  onSelect={(v: boolean) => setSelected((p) => ({ ...p, [row.assignmentId]: v }))}
                 />
               </div>
 
@@ -1103,7 +1254,7 @@ function EmployeeCard({
                 <RowDetails
                   row={row}
                   vm={vm}
-                  canEdit={emp.canSubmit}
+                  canEdit={rowEditable(row)}
                   onComment={(v) => setComment(row.assignmentId, v)}
                   onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
                 />
@@ -1146,6 +1297,7 @@ function EmployeeCard({
                     <td className="table-td font-mono text-xs whitespace-nowrap">{row.kpi.code}</td>
                     <td className="table-td max-w-[280px]">
                       <div className="truncate" title={row.kpi.name}>{row.kpi.name}</div>
+                      <ReviewNote row={row} />
                     </td>
                     <td className="table-td">{fmt(row.target)}</td>
                     <td className="table-td">{fmt(row.threshold)}</td>
@@ -1156,7 +1308,7 @@ function EmployeeCard({
                       </span>
                     </td>
                     <td className="table-td">
-                      {emp.canSubmit ? (
+                      {rowEditable(row) ? (
                         <input
                           type="number"
                           step="any"
@@ -1170,13 +1322,13 @@ function EmployeeCard({
                     </td>
                     <td className="table-td whitespace-nowrap">
                       <AttachButton
-                        canEdit={emp.canSubmit}
+                        canEdit={rowEditable(row)}
                         attachments={vm.atts}
                         onUpload={(files) => uploadFiles(row.assignmentId, files)}
                         uploading={!!uploading[row.assignmentId]}
                       />
                       <ClearButton
-                        show={emp.canSubmit}
+                        show={rowEditable(row)}
                   hasResult={!!row.submission}
                         busy={!!clearing[row.assignmentId]}
                         onClear={() => clearRow(row)}
@@ -1207,6 +1359,9 @@ function EmployeeCard({
                         onEdit={() => openRowEdit(row)}
                         onApprove={() => approveRow(row)}
                         onRevert={() => revertRow(row)}
+                  onReject={() => openReject([row])}
+                  selected={!!selected[row.assignmentId]}
+                  onSelect={(v: boolean) => setSelected((p) => ({ ...p, [row.assignmentId]: v }))}
                       />
                     </td>
                   </tr>
@@ -1217,7 +1372,7 @@ function EmployeeCard({
                         <RowDetails
                           row={row}
                           vm={vm}
-                          canEdit={emp.canSubmit}
+                          canEdit={rowEditable(row)}
                           onComment={(v) => setComment(row.assignmentId, v)}
                           onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
                         />
@@ -1287,6 +1442,20 @@ function EmployeeCard({
               />
             </div>
 
+            {editRow.needsReason && Number(editRow.actual) !== Number(editRow.original) && (
+              <div>
+                <label className="label">Justification (required)</label>
+                <textarea
+                  className="input w-full"
+                  rows={2}
+                  placeholder="Why is the number changed? Later approvers will see this, with the original figure."
+                  value={editRow.reason}
+                  onChange={(e) => setEditRow({ ...editRow, reason: e.target.value })}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Originally submitted: <b>{editRow.original}</b> — kept on record.</p>
+              </div>
+            )}
+
             {editRow.canKeepApproval ? (
               <label className="flex items-start gap-2 text-[12.5px] text-slate-700">
                 <input
@@ -1329,6 +1498,59 @@ function EmployeeCard({
                 onClick={saveRowEdit}
               >
                 {rowBusy[editRow.assignmentId] ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rejectDlg && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !rejectDlg.busy && setRejectDlg(null)}
+        >
+          <div className="card w-full sm:max-w-md p-5 space-y-3 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">
+              Reject {rejectDlg.rows.length === 1 ? rejectDlg.rows[0].kpi.code : `${rejectDlg.rows.length} KPIs`} for {emp.profile.fullName}?
+            </h3>
+            <p className="text-[12.5px] text-slate-500">
+              {rejectDlg.rows.some((r: any) => r.submission.canApproveAs === 'COMPLIANCE')
+                ? 'Compliance returns it to the manager below, who corrects it and sends it back up.'
+                : 'It goes back to the employee, who can edit the result and evidence and resubmit it.'}{' '}
+              Nothing is deleted - the current numbers stay on record.
+            </p>
+            <div>
+              <label className="label">Reason (required)</label>
+              <textarea
+                className="input w-full"
+                rows={3}
+                autoFocus
+                value={rejectDlg.reason}
+                onChange={(e) => setRejectDlg({ ...rejectDlg, reason: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="label">Attach files (optional)</label>
+              <input
+                type="file"
+                multiple
+                className="text-[12px]"
+                accept=".pdf,.xls,.xlsx,.xlsm,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp,.txt"
+                onChange={(e) => setRejectDlg({ ...rejectDlg, files: Array.from(e.target.files ?? []).slice(0, MAX_FILES_PER_KPI) })}
+              />
+              {rejectDlg.files.length > 0 && (
+                <div className="text-[11px] text-slate-400 mt-1">{rejectDlg.files.map((x) => x.name).join(', ')}</div>
+              )}
+            </div>
+            {rejectDlg.error && (
+              <div role="alert" className="rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
+                {rejectDlg.error}
+              </div>
+            )}
+            <div className="flex gap-2 justify-end pt-1">
+              <button className="btn-secondary" disabled={rejectDlg.busy} onClick={() => setRejectDlg(null)}>Cancel</button>
+              <button className="btn-danger" disabled={rejectDlg.busy} onClick={submitReject}>
+                {rejectDlg.busy ? 'Sending back…' : 'Reject'}
               </button>
             </div>
           </div>
@@ -1463,22 +1685,39 @@ function RowActions({
   onEdit,
   onApprove,
   onRevert,
+  onReject,
+  selected,
+  onSelect,
 }: {
   row: any;
   busy: boolean;
   onEdit: () => void;
   onApprove: () => void;
   onRevert: () => void;
+  onReject: () => void;
+  selected: boolean;
+  onSelect: (v: boolean) => void;
 }) {
   const sub = row.submission;
   if (!sub) return null;
   const showEdit = sub.canEdit;
   const showApprove = !!sub.canApproveAs;
+  const showReject = !!sub.canReject;
   const showRevert = sub.canRevert;
-  if (!showEdit && !showApprove && !showRevert) return null;
+  if (!showEdit && !showApprove && !showRevert && !showReject) return null;
 
   return (
     <span className="inline-flex items-center gap-1">
+      {(showApprove || showReject) && (
+        <input
+          type="checkbox"
+          className="mr-0.5"
+          checked={selected}
+          onChange={(e) => onSelect(e.target.checked)}
+          aria-label={`Select ${row.kpi.code}`}
+          title="Select for a bulk approve or reject"
+        />
+      )}
       {showEdit && (
         <button
           className="btn-secondary btn-xs"
@@ -1499,6 +1738,20 @@ function RowActions({
           {busy ? '…' : '✓ Approve'}
         </button>
       )}
+      {showReject && (
+        <button
+          className="btn-secondary btn-xs !text-red-600 !border-red-200 hover:!bg-red-50"
+          onClick={onReject}
+          disabled={busy}
+          title={
+            sub.canApproveAs === 'COMPLIANCE'
+              ? `Return ${row.kpi.code} to the manager with your comments`
+              : `Send ${row.kpi.code} back to the employee with your comments`
+          }
+        >
+          ✕ {sub.canApproveAs === 'COMPLIANCE' ? 'Return' : 'Reject'}
+        </button>
+      )}
       {showRevert && (
         <button
           className="btn-secondary btn-xs !text-amber-700 !border-amber-200 hover:!bg-amber-50"
@@ -1510,6 +1763,54 @@ function RowActions({
         </button>
       )}
     </span>
+  );
+}
+
+/**
+ * What the person looking at this KPI needs to know before anything else: why
+ * it was sent back to them (with any files the reviewer attached), or that a
+ * reviewer changed the number and what it originally was.
+ */
+function ReviewNote({ row }: { row: any }) {
+  const sub = row.submission;
+  if (!sub) return null;
+  const files = (sub.attachments ?? []).filter((a: any) => a.kind === 'REVIEW');
+  const adjusted = sub.originalActualResult !== null && sub.originalActualResult !== undefined;
+  if (!sub.review && !adjusted) return null;
+  return (
+    <div className="mt-2 space-y-1.5">
+      {sub.review && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[12px] text-red-800">
+          <div className="font-semibold">
+            {sub.review.kind === 'RETURNED' ? 'Returned by Compliance' : 'Rejected'}
+            {sub.review.byName ? ` by ${sub.review.byName}` : ''} — fix and resubmit
+          </div>
+          <div className="whitespace-pre-wrap">{sub.review.reason}</div>
+          {files.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+              {files.map((a: any) => (
+                <a
+                  key={a.id}
+                  className="text-brand-600 hover:underline"
+                  href={`/api/attachments/${a.id}?mode=view`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  📎 {a.originalFileName}
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {adjusted && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800">
+          <b>Adjusted{sub.adjustedByName ? ` by ${sub.adjustedByName}` : ''}:</b> employee entered{' '}
+          <b>{fmt(sub.originalActualResult)}</b>, now <b>{fmt(sub.actualResult)}</b>.
+          {sub.adjustmentReason ? ` Reason: ${sub.adjustmentReason}` : ''}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -8,9 +8,12 @@ import { computeScore, performanceStatus, weightedScore, normalizeManualInput } 
 import { logAudit } from '@/lib/audit';
 import { notifyUsers, managerUserIdsFor, complianceUserIds, submissionLink } from '@/lib/notify';
 import { rateLimit } from '@/lib/rateLimit';
+import { refreshMonthStage } from '@/lib/kpiApproval';
 import {
   authorityOver,
   entryStage,
+  getChainShape,
+  employeeMayEdit,
   monthKey,
   monthWithinWindow,
   STAGE_LABEL,
@@ -23,6 +26,8 @@ const bodySchema = z.object({
   employeeProfileId: z.string().min(1),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   idempotencyKey: z.string().min(8).max(100),
+  /** Required when a reviewer changes a number the employee already submitted. */
+  adjustmentReason: z.string().max(1000).optional(),
   entries: z
     .array(
       z.object({
@@ -81,19 +86,10 @@ export const POST = wrap(async (req: NextRequest) => {
   const editable = periodIsEditable(period, true);
   if (!editable.editable) throw new ApiError(409, editable.reason || 'This month is not editable.');
 
-  // Once a month is with a reviewer the employee no longer edits their own numbers;
-  // a reviewer who disagrees corrects them in place.
   const existingApproval = await db.submissionApproval.findUnique({
     where: { employeeProfileId_submissionMonth: { employeeProfileId: profile.id, submissionMonth: body.month } },
   });
-  if (existingApproval && !isReviewer) {
-    throw new ApiError(
-      409,
-      existingApproval.stage === 'APPROVED'
-        ? 'These results are approved and can no longer be changed.'
-        : `These results are already under review (${STAGE_LABEL[existingApproval.stage as Stage]}) and can no longer be changed.`
-    );
-  }
+  const shape = await getChainShape(profile.id);
 
   const dueAssignments = await getDueAssignments(body.month, [profile.id]);
   if (dueAssignments.length === 0) throw new ApiError(400, 'No KPIs are due for this employee in this month.');
@@ -121,7 +117,7 @@ export const POST = wrap(async (req: NextRequest) => {
       submissionMonth: body.month,
       kpiAssignmentId: { in: dueAssignments.map((a) => a.id) },
     },
-    include: { _count: { select: { attachments: true } } },
+    include: { _count: { select: { attachments: { where: { kind: 'EVIDENCE' } } } } },
   });
   const subByAssignment = new Map(existingSubs.map((s) => [s.kpiAssignmentId, s]));
   const missingAttachments = dueAssignments.filter(
@@ -132,6 +128,43 @@ export const POST = wrap(async (req: NextRequest) => {
       400,
       `Attachment required for: ${missingAttachments.map((a) => a.kpi.kpiCode).join(', ')}`,
       'MISSING_ATTACHMENTS'
+    );
+  }
+
+  // The employee keeps control of a KPI until the first reviewer signs it off (or
+  // it is sent back to them). Once EVERY submitted KPI has moved past that point
+  // there is nothing left for them to change.
+  if (!isReviewer) {
+    const submitted = existingSubs.filter((s) => s.submissionStatus !== 'DRAFT');
+    if (submitted.length > 0 && submitted.every((s) => !employeeMayEdit(s, shape))) {
+      throw new ApiError(
+        409,
+        existingApproval?.stage === 'APPROVED'
+          ? 'These results are approved and can no longer be changed.'
+          : 'A reviewer has already approved these results, so they can no longer be changed. Ask your manager to send them back if something is wrong.'
+      );
+    }
+  }
+
+  // A reviewer who changes a number the employee already submitted must say why.
+  const adjustedCodes = isReviewer
+    ? dueAssignments
+        .filter((a) => {
+          const ex = subByAssignment.get(a.id);
+          return (
+            ex &&
+            ex.submissionStatus !== 'DRAFT' &&
+            normalizeManualInput(entriesByAssignment.get(a.id)!.actualResult) !== ex.actualResult
+          );
+        })
+        .map((a) => a.kpi.kpiCode)
+    : [];
+  const reason = (body.adjustmentReason ?? '').trim();
+  if (adjustedCodes.length > 0 && reason.length < 3) {
+    throw new ApiError(
+      400,
+      `A justification is required when you change a submitted result (${adjustedCodes.join(', ')}).`,
+      'ADJUSTMENT_REASON_REQUIRED'
     );
   }
 
@@ -153,11 +186,8 @@ export const POST = wrap(async (req: NextRequest) => {
   // while the month said "awaiting compliance" made the month-level button
   // offer an approval the rows could not take - it took two clicks to get
   // through.
-  const stage = entryStage({
-    submitterLevels: authority.levels,
-    hasLineManager: !!profile.directManagerEmployeeId,
-    hasDepartmentManager: !!profile.department?.departmentManagerEmployeeId,
-  });
+  const stage = entryStage({ submitterLevels: authority.levels, ...shape });
+  const changeLog: string[] = [];
 
   await db.$transaction(async (tx) => {
     for (const a of dueAssignments) {
@@ -172,8 +202,12 @@ export const POST = wrap(async (req: NextRequest) => {
         );
       }
       if (existing && existing.submissionStatus === 'LOCKED') {
+        if (!isReviewer) continue; // approved KPIs are simply left as they are
         throw new ApiError(409, `${a.kpi.kpiCode} is locked and cannot be edited.`);
       }
+      // The employee's own resubmission only touches KPIs still theirs; the ones a
+      // reviewer has already signed off are left exactly where they are.
+      if (existing && !isReviewer && !employeeMayEdit(existing, shape)) continue;
 
       const actual = normalizeManualInput(entry.actualResult);
       const score = computeScore({
@@ -186,10 +220,22 @@ export const POST = wrap(async (req: NextRequest) => {
       if (perf === 'BELOW_THRESHOLD') belowThresholdCodes.push(a.kpi.kpiCode);
       const weighted = weightedScore(score, a.weight);
 
+      if (existing && existing.submissionStatus !== 'DRAFT' && existing.actualResult !== actual) {
+        changeLog.push(`${a.kpi.kpiCode}: ${existing.actualResult} -> ${actual}`);
+      }
+      const adjusted = !!existing && existing.submissionStatus !== 'DRAFT' && isReviewer && existing.actualResult !== actual;
+
       if (existing) {
         await tx.kpiSubmission.update({
           where: { id: existing.id },
           data: {
+            ...(adjusted
+              ? {
+                  originalActualResult: existing.originalActualResult ?? existing.actualResult,
+                  adjustmentReason: reason,
+                  adjustedByUserId: ctx.user.id,
+                }
+              : {}),
             actualResult: actual,
             normalizedActualResult: actual,
             calculatedScore: score,
@@ -248,13 +294,20 @@ export const POST = wrap(async (req: NextRequest) => {
         complianceUserId: null, complianceAt: null,
       },
     });
+    await refreshMonthStage(tx, profile.id, body.month);
     await tx.approvalEvent.create({
       data: {
         approvalId: approval.id,
         action: isUpdate ? 'VALUES_EDITED' : 'SUBMITTED',
         stage,
         userId: ctx.user.id,
-        comment: onBehalf ? `Entered by ${ctx.user.fullName} on behalf of the employee.` : '',
+        comment: [
+          onBehalf ? `Entered by ${ctx.user.fullName} on behalf of the employee.` : '',
+          changeLog.length > 0 ? `Changed: ${changeLog.join('; ')}.` : '',
+          adjustedCodes.length > 0 ? `Justification: ${reason}` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
       },
     });
 

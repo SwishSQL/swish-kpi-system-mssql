@@ -6,7 +6,8 @@ import { getVisibleScope } from '@/lib/access';
 import {
   authorityOver,
   actionableLevel,
-  stageAfterApproval,
+  nextStageFor,
+  getChainShape,
   STAGE_LABEL,
   Stage,
   Level,
@@ -112,7 +113,8 @@ export const POST = wrap(async (req: NextRequest) => {
     where: {
       employeeProfileId: approval.employeeProfileId,
       submissionMonth: body.month,
-      submissionStatus: { not: 'DRAFT' },
+      // A rejected KPI is back with the employee - nobody approves it until it returns.
+      submissionStatus: { notIn: ['DRAFT', 'REJECTED'] },
     },
     include: { kpiAssignment: { select: { kpi: { select: { kpiCode: true } } } } },
   });
@@ -139,16 +141,21 @@ export const POST = wrap(async (req: NextRequest) => {
     .map((a) => a.level)
     .sort((x, y) => LEVEL_ORDER.indexOf(y) - LEVEL_ORDER.indexOf(x))[0];
 
+  const shape = await getChainShape(approval.employeeProfileId);
   let nextStage: Stage = approval.stage as Stage;
 
   await db.$transaction(async (tx) => {
     for (const { row, level } of actionable) {
-      const rowNext = stageAfterApproval(level);
+      const rowNext = nextStageFor(level, shape);
       await tx.kpiSubmission.update({
         where: { id: row.id },
         data: {
           stage: rowNext,
-          ...(rowNext === 'APPROVED' ? { submissionStatus: 'LOCKED', lockedAt: stamp } : {}),
+          ...(rowNext === 'APPROVED'
+            ? { submissionStatus: 'LOCKED', lockedAt: stamp }
+            : row.submissionStatus === 'REOPENED'
+              ? { submissionStatus: 'UPDATED' }
+              : {}),
         },
       });
       await tx.approvalEvent.create({

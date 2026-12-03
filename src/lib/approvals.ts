@@ -236,3 +236,78 @@ export function allowedMonths(currentMonth: string, isReviewer: boolean): string
 export function monthWithinWindow(month: string, currentMonth: string, isReviewer: boolean): boolean {
   return allowedMonths(currentMonth, isReviewer).includes(month);
 }
+
+// ---------------------------------------------------------------------------
+// Chain shape: which stages really apply to one employee
+// ---------------------------------------------------------------------------
+
+/**
+ * Which review levels actually exist for an employee. A department manager is
+ * never their own approver, and a department with no manager has no such stage,
+ * so those stages are skipped rather than left for nobody to act on.
+ */
+export interface ChainShape {
+  hasLineManager: boolean;
+  hasDepartmentManager: boolean;
+}
+
+export async function getChainShape(employeeProfileId: string): Promise<ChainShape> {
+  const p = await db.employeeProfile.findUnique({
+    where: { id: employeeProfileId },
+    select: {
+      employeeId: true,
+      directManagerEmployeeId: true,
+      department: { select: { departmentManagerEmployeeId: true } },
+    },
+  });
+  const deptManager = p?.department?.departmentManagerEmployeeId ?? null;
+  return {
+    hasLineManager: !!p?.directManagerEmployeeId,
+    hasDepartmentManager: !!deptManager && deptManager !== p?.employeeId,
+  };
+}
+
+/**
+ * Where a KPI goes after `level` signs it off, skipping any stage that does
+ * not apply to this employee (no distinct department manager -> straight to
+ * Compliance).
+ */
+export function nextStageFor(level: Level, shape: ChainShape): Stage {
+  let next = stageAfterApproval(level);
+  if (next === 'PENDING_DEPARTMENT_MANAGER' && !shape.hasDepartmentManager) {
+    next = 'PENDING_COMPLIANCE';
+  }
+  return next;
+}
+
+/** Where the employee's own submission enters the chain, with nobody's shortcut applied. */
+export function employeeEntryStage(shape: ChainShape): Stage {
+  return entryStage({ submitterLevels: [], ...shape });
+}
+
+/**
+ * Where a KPI Compliance sends back lands: the manager level just below it,
+ * or the line manager when the department stage does not apply.
+ */
+export function returnStageForCompliance(shape: ChainShape): Stage | null {
+  if (shape.hasDepartmentManager) return 'PENDING_DEPARTMENT_MANAGER';
+  if (shape.hasLineManager) return 'PENDING_LINE_MANAGER';
+  // Nobody sits between this person and Compliance, so there is no manager to
+  // hand it back to - the caller sends it to the employee instead.
+  return null;
+}
+
+/**
+ * May the employee still change this KPI themselves? Yes while it is a draft,
+ * while it has been returned to them, and while nobody has signed it off yet
+ * (it still sits at the stage it entered the chain on). The moment the first
+ * reviewer approves it, it stops being theirs.
+ */
+export function employeeMayEdit(
+  row: { stage: string; submissionStatus: string },
+  shape: ChainShape
+): boolean {
+  if (row.submissionStatus === 'LOCKED' || row.stage === 'APPROVED') return false;
+  if (row.submissionStatus === 'DRAFT' || row.submissionStatus === 'REJECTED') return true;
+  return row.stage === employeeEntryStage(shape);
+}

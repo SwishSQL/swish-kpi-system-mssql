@@ -11,6 +11,8 @@ import {
   authorityOver,
   actionableLevel,
   entryStage,
+  getChainShape,
+  employeeMayEdit,
   monthKey,
   monthWithinWindow,
   STAGE_LABEL,
@@ -24,6 +26,8 @@ const patchSchema = z.object({
   comment: z.string().max(2000).optional(),
   /** Admin only: also send the KPI back to the start of the chain. */
   resetApproval: z.boolean().optional(),
+  /** Required when someone other than the employee changes a submitted number. */
+  reason: z.string().max(1000).optional(),
 });
 
 /**
@@ -74,6 +78,8 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   );
   const isAdmin = authority.isAdmin;
   const isReviewer = authority.levels.length > 0;
+  const shape = await getChainShape(submission.employeeProfileId);
+  const isOwnerEditing = ctx.profile?.id === submission.employeeProfileId;
 
   if (!isAdmin) {
     if (currentStage === 'APPROVED') {
@@ -85,16 +91,19 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
     // A reviewer may only correct what is currently sitting with them; a
     // member of staff only before it has gone up at all.
     if (isReviewer) {
+      if (submission.submissionStatus === 'REJECTED') {
+        throw new ApiError(409, `${kpiCode} was sent back to the employee and is theirs to correct.`);
+      }
       if (!actionableLevel(authority.levels, currentStage)) {
         throw new ApiError(
           403,
           `${kpiCode} is at ${STAGE_LABEL[currentStage]} and is not yours to edit at this stage.`
         );
       }
-    } else if (submission.submissionStatus !== 'DRAFT') {
+    } else if (!employeeMayEdit(submission, shape)) {
       throw new ApiError(
         409,
-        `${kpiCode} is already under review (${STAGE_LABEL[currentStage]}) and can no longer be changed.`
+        `${kpiCode} has already been approved by a reviewer (${STAGE_LABEL[currentStage]}) and can no longer be changed.`
       );
     }
   }
@@ -133,14 +142,25 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
     };
   }
 
+  // Changing a number someone else submitted is an adjustment: it needs a
+  // justification, and the figure the employee entered is kept alongside.
+  const isAdjustment =
+    scored !== null &&
+    submission.submissionStatus !== 'DRAFT' &&
+    !isOwnerEditing &&
+    scored.actual !== submission.actualResult;
+  const reason = (body.reason ?? '').trim();
+  if (isAdjustment && reason.length < 3) {
+    throw new ApiError(400, 'A justification is required when you change a result the employee submitted.', 'ADJUSTMENT_REASON_REQUIRED');
+  }
+
   // Admin edits hold their place unless the reset is asked for; everyone else's
   // edit sends the KPI back to the start of the chain.
   const resetWanted = isAdmin ? body.resetApproval === true : true;
   const newStage: Stage = resetWanted
     ? entryStage({
         submitterLevels: authority.levels,
-        hasLineManager: true,
-        hasDepartmentManager: true,
+        ...shape,
       })
     : currentStage;
 
@@ -168,6 +188,13 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
             }
           : {}),
         ...(body.comment !== undefined ? { comment: body.comment } : {}),
+        ...(isAdjustment
+          ? {
+              originalActualResult: submission.originalActualResult ?? submission.actualResult,
+              adjustmentReason: reason,
+              adjustedByUserId: ctx.user.id,
+            }
+          : {}),
         stage: newStage,
         submissionStatus:
           newStage === 'APPROVED' && submission.submissionStatus === 'LOCKED' ? 'LOCKED' : 'UPDATED',
@@ -187,7 +214,7 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
           kpiCode,
           userId: ctx.user.id,
           comment: scored
-            ? `${kpiCode}: ${submission.actualResult} -> ${scored.actual}${resetWanted ? ' (sent back for re-approval)' : ''}`
+            ? `${kpiCode}: ${submission.actualResult} -> ${scored!.actual}${resetWanted ? ' (sent back for re-approval)' : ''}${isAdjustment ? `. Justification: ${reason}` : ''}`
             : `${kpiCode}: comment updated`,
         },
       });

@@ -68,9 +68,15 @@ export async function getDueAssignments(monthKey: string, employeeProfileIds: st
     db.kpiAssignment.findMany({
       where: {
         year,
-        isActive: true,
         effectiveFrom: { lte: end },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }],
+        AND: [
+          { OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] },
+          // A deactivated assignment drops out of the months after it, but a month
+          // where it already has a recorded result keeps showing it - otherwise
+          // deactivating a KPI made last month's scored result vanish from the
+          // employee's page and their scorecard.
+          { OR: [{ isActive: true }, { submissions: { some: { submissionMonth: monthKey } } }] },
+        ],
         ...(employeeProfileIds ? { employeeProfileId: { in: employeeProfileIds } } : {}),
         employee: { isActive: true },
         // A department head's proposal can be assigned ahead of approval, but is

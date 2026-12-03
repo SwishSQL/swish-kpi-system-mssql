@@ -5,6 +5,7 @@ import { canAccessProfile } from '@/lib/access';
 import { getFile, deleteFile } from '@/lib/storage';
 import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
+import { authorityOver, getChainShape, employeeMayEdit } from '@/lib/approvals';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,8 +49,33 @@ export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: 
 
   const canSubmit = await canAccessProfile(ctx, attachment.submission.employeeProfileId, true);
   if (!canSubmit) throw new ApiError(403, 'You cannot modify attachments for this employee.');
-  if (attachment.submission.submissionStatus === 'LOCKED') {
+  if (attachment.kind === 'REVIEW') {
+    // A review file is part of the record of why something was sent back; it is
+    // not the employee's evidence to replace or remove. Its own uploader (or an
+    // admin) may take it back.
+    const isAdmin = ctx.user.systemRole === 'SUPER_ADMIN' || ctx.user.systemRole === 'ADMIN';
+    if (!isAdmin && attachment.uploadedByUserId !== ctx.user.id) {
+      throw new ApiError(403, 'This file was attached by a reviewer and cannot be removed by you.');
+    }
+  } else if (attachment.submission.submissionStatus === 'LOCKED') {
     throw new ApiError(409, 'This submission is locked.');
+  } else if (attachment.submission.submissionStatus !== 'DRAFT') {
+    const a = await authorityOver(
+      {
+        profileId: ctx.profile?.id ?? null,
+        employeeId: ctx.profile?.employeeId ?? null,
+        systemRole: ctx.user.systemRole,
+        perms: ctx.perms,
+      },
+      attachment.submission.employeeProfileId
+    );
+    if (
+      a.levels.length === 0 &&
+      !a.isAdmin &&
+      !employeeMayEdit(attachment.submission, await getChainShape(attachment.submission.employeeProfileId))
+    ) {
+      throw new ApiError(409, 'A reviewer has already approved this KPI, so its evidence can no longer be changed.');
+    }
   }
   const period = await getPeriod(attachment.submission.submissionMonth);
   const editable = periodIsEditable(period);

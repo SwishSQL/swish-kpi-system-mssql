@@ -265,6 +265,12 @@ model KpiSubmission {
   submittedByUserId           String?
   submittedBy                 User?             @relation("SubmittedBy", fields: [submittedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   submittedOnBehalfOfEmployee Boolean           @default(false)
+  // When a reviewer corrects the number, the figure the employee entered is
+  // kept here (first correction only) together with who changed it and why -
+  // later approvers see both. Null means the number was never adjusted.
+  originalActualResult        Float?
+  adjustmentReason            String            @default("") @db.NVarChar(Max)
+  adjustedByUserId            String?
   version                     Int               @default(1)
   idempotencyKey              String?
   submittedAt                 DateTime          @default(now())
@@ -363,6 +369,10 @@ model Attachment {
   mimeType         String
   fileSize         Int
   checksum         String
+  // EVIDENCE: uploaded by the person submitting. REVIEW: attached by a manager
+  // or Compliance when rejecting/returning - never touched by the employee's
+  // own replace/remove of their evidence.
+  kind             String        @default("EVIDENCE")
   data             Bytes?
   uploadedByUserId String?
   uploadedBy       User?         @relation(fields: [uploadedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)

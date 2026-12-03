@@ -9,6 +9,7 @@ import {
   authorityIn,
   loadAuthorityContext,
   actionableLevel,
+  employeeMayEdit,
   monthKey,
   monthWithinWindow,
   STAGE_LABEL,
@@ -206,7 +207,7 @@ export const GET = wrap(async (req: NextRequest) => {
     db.kpiSubmission.findMany({
       where: { submissionMonth: monthKey, kpiAssignmentId: { in: assignments.map((a) => a.id) } },
       include: {
-        attachments: { select: { id: true, originalFileName: true, fileSize: true, uploadedAt: true } },
+        attachments: { select: { id: true, originalFileName: true, fileSize: true, uploadedAt: true, kind: true } },
         submittedBy: { select: { fullName: true } },
       },
     }),
@@ -215,6 +216,26 @@ export const GET = wrap(async (req: NextRequest) => {
     }),
   ]);
   const approvalByProfile = new Map(approvals.map((a) => [a.employeeProfileId, a]));
+
+  // Why a KPI was sent back (shown to the person it went back to) and who
+  // adjusted a number, read once for the whole page.
+  const subIds = submissions.map((x) => x.id);
+  const [reviewEvents, adjusters] = await Promise.all([
+    subIds.length
+      ? db.approvalEvent.findMany({
+          where: { kpiSubmissionId: { in: subIds }, action: { in: ['REJECTED', 'RETURNED'] } },
+          orderBy: { createdAt: 'desc' },
+          include: { user: { select: { fullName: true } } },
+        })
+      : Promise.resolve([]),
+    db.user.findMany({
+      where: { id: { in: submissions.map((x) => x.adjustedByUserId).filter((x): x is string => !!x) } },
+      select: { id: true, fullName: true },
+    }),
+  ]);
+  const latestReview = new Map<string, (typeof reviewEvents)[number]>();
+  for (const e of reviewEvents) if (e.kpiSubmissionId && !latestReview.has(e.kpiSubmissionId)) latestReview.set(e.kpiSubmissionId, e);
+  const adjusterName = new Map(adjusters.map((u) => [u.id, u.fullName]));
 
   // Read the reporting picture once: judging authority per row re-read every
   // active profile each time, which is most of what made this screen slow.
@@ -239,7 +260,12 @@ export const GET = wrap(async (req: NextRequest) => {
 
     const approval = approvalByProfile.get(pid) ?? null;
     const authority = authorityIn(authorityContext, actor, pid);
-    const canActNow = approval ? actionableLevel(authority.levels, approval.stage as Stage) : null;
+    let canActNow = approval ? actionableLevel(authority.levels, approval.stage as Stage) : null;
+    const deptManagerId = profile.department?.departmentManagerEmployeeId ?? null;
+    const shape = {
+      hasLineManager: !!profile.directManagerEmployeeId,
+      hasDepartmentManager: !!deptManagerId && deptManagerId !== profile.employeeId,
+    };
 
     // An employee sees their own scores only once compliance has signed off;
     // reviewers and admins always see them, since they judge the numbers.
@@ -280,6 +306,21 @@ export const GET = wrap(async (req: NextRequest) => {
               submittedAt: sub.submittedAt,
               updatedAt: sub.updatedAt,
               attachments: sub.attachments,
+              // A reviewer's justification for changing the number, with the
+              // figure the employee originally entered kept beside it.
+              originalActualResult: sub.originalActualResult,
+              adjustmentReason: sub.adjustmentReason,
+              adjustedByName: sub.adjustedByUserId ? adjusterName.get(sub.adjustedByUserId) ?? null : null,
+              // Why it was sent back - only while it is still outstanding.
+              review:
+                (sub.submissionStatus === 'REJECTED' || sub.submissionStatus === 'REOPENED') && latestReview.get(sub.id)
+                  ? {
+                      kind: latestReview.get(sub.id)!.action,
+                      reason: latestReview.get(sub.id)!.comment,
+                      byName: latestReview.get(sub.id)!.user?.fullName ?? null,
+                      at: latestReview.get(sub.id)!.createdAt,
+                    }
+                  : null,
               // Each KPI carries its own place in the approval chain, so the
               // row's actions are judged against its stage, not the month's.
               stage: sub.stage,
@@ -290,9 +331,16 @@ export const GET = wrap(async (req: NextRequest) => {
               // route then refused with "nothing to approve". Offer nothing
               // until it has actually been submitted.
               canApproveAs:
-                sub.submissionStatus === 'DRAFT'
+                sub.submissionStatus === 'DRAFT' || sub.submissionStatus === 'REJECTED'
                   ? null
                   : actionableLevel(authority.levels, sub.stage as Stage),
+              // Same authority as approving: whoever may sign a KPI off at its
+              // current stage may also send it back (Compliance back to the
+              // manager, a manager back to the employee).
+              canReject:
+                sub.submissionStatus !== 'DRAFT' &&
+                sub.submissionStatus !== 'REJECTED' &&
+                !!actionableLevel(authority.levels, sub.stage as Stage),
               // Sending a KPI back a stage is an administrative correction.
               canRevert:
                 authority.isAdmin &&
@@ -305,13 +353,17 @@ export const GET = wrap(async (req: NextRequest) => {
                 (authority.isAdmin ||
                   (sub.stage !== 'APPROVED' &&
                     (authority.levels.length > 0
-                      ? !!actionableLevel(authority.levels, sub.stage as Stage)
-                      : sub.submissionStatus === 'DRAFT'))),
+                      ? sub.submissionStatus !== 'REJECTED' && !!actionableLevel(authority.levels, sub.stage as Stage)
+                      : employeeMayEdit(sub, shape)))),
             }
           : null,
       };
     });
 
+
+    // A month-level Approve only means something while at least one KPI in it
+    // is actually waiting for this person.
+    if (!rows.some((r) => r.submission?.canApproveAs)) canActNow = null;
 
     const finalized = rows.filter(
       (r) => r.submission && r.submission.submissionStatus !== 'DRAFT'
@@ -376,8 +428,13 @@ export const GET = wrap(async (req: NextRequest) => {
       canSubmit:
         editable.editable &&
         (submitSet === null || submitSet.has(pid)) &&
-        // Staff hand over control the moment the month is with a reviewer.
-        (approval === null || authority.levels.length > 0 || authority.isAdmin) &&
+        // Staff keep control of whatever no reviewer has signed off yet (and of
+        // anything sent back to them); once every KPI has moved on, it is the
+        // reviewer's.
+        (approval === null ||
+          authority.levels.length > 0 ||
+          authority.isAdmin ||
+          rows.some((r) => r.submission?.canEdit)) &&
         approval?.stage !== 'APPROVED',
       hasExisting: rows.some((r) => r.submission && r.submission.submissionStatus !== 'DRAFT'),
     });
