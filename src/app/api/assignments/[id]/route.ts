@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { round2 } from '@/lib/scoring';
-import { rescoreOpenSubmissions } from '@/lib/submissions';
+import { rescoreOpenSubmissions, defaultEffectiveTo } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
 
 export const dynamic = 'force-dynamic';
@@ -113,6 +113,20 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
     }
   }
 
+  // Switching an open-ended assignment off records when it stopped applying,
+  // so it stays in the months it covered and leaves the ones after - without
+  // an end date it either showed everywhere or nowhere. Switching it back on
+  // reopens it, unless an end date is given.
+  let effectiveTo: Date | null | undefined =
+    body.effectiveTo === undefined ? undefined : body.effectiveTo ? new Date(body.effectiveTo) : null;
+  if (effectiveTo && Number.isNaN(effectiveTo.getTime())) throw new ApiError(400, 'effectiveTo is not a valid date.');
+  if (effectiveTo === undefined && body.isActive === false && assignment.isActive && !assignment.effectiveTo) {
+    effectiveTo = defaultEffectiveTo(assignment.effectiveFrom);
+  }
+  if (effectiveTo === undefined && body.isActive === true && !assignment.isActive) {
+    effectiveTo = null;
+  }
+
   const newTarget = body.target ?? assignment.target;
   const newThreshold = body.threshold ?? assignment.threshold;
   const newWeight = body.weight ?? assignment.weight;
@@ -132,12 +146,7 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         weight: body.weight,
         frequency: body.frequency,
         formOfSubmission: body.formOfSubmission,
-        effectiveTo:
-          body.effectiveTo === undefined
-            ? undefined
-            : body.effectiveTo
-              ? new Date(body.effectiveTo)
-              : null,
+        effectiveTo,
         isActive: body.isActive,
       },
     });
@@ -194,9 +203,11 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         threshold: assignment.threshold,
         weight: assignment.weight,
         isActive: assignment.isActive,
+        effectiveTo: assignment.effectiveTo,
       },
       newValues: {
         ...body,
+        ...(effectiveTo !== undefined ? { effectiveTo } : {}),
         rescoredSubmissions: rescored.length,
         editRequestId,
       },

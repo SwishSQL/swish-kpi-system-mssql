@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { getVisibleScope } from '@/lib/access';
-import { getDueAssignments } from '@/lib/submissions';
+import { getDueAssignments, configForMonth } from '@/lib/submissions';
 import { employeeFinalScore, distributionBucket, round2 } from '@/lib/scoring';
 
 export const dynamic = 'force-dynamic';
@@ -98,7 +98,7 @@ export const GET = wrap(async (req: NextRequest) => {
     const { finalScore } = employeeFinalScore(
       empAssignments.map((a) => ({
         score: subByAssignment.get(a.id)?.calculatedScore ?? 0,
-        weight: a.weight,
+        weight: configForMonth(a, subByAssignment.get(a.id)).weight,
       }))
     );
     stats.push({
@@ -108,7 +108,8 @@ export const GET = wrap(async (req: NextRequest) => {
       departmentId: profile.departmentId,
       departmentName: profile.department?.name ?? null,
       assigned: empAssignments.length,
-      submitted: subs.length,
+      // Counted over the same KPIs as `assigned`, so submitted can never exceed it.
+      submitted: empAssignments.filter((a) => subByAssignment.has(a.id)).length,
       complete,
       finalScore: complete ? finalScore : null,
       belowThresholdKpis: empAssignments

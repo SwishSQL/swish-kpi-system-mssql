@@ -225,6 +225,11 @@ export const POST = wrap(async (req: NextRequest) => {
       }
       const adjusted = !!existing && existing.submissionStatus !== 'DRAFT' && isReviewer && existing.actualResult !== actual;
 
+      const snapshot = {
+        targetAtSubmission: a.target,
+        thresholdAtSubmission: a.threshold,
+        weightAtSubmission: a.weight,
+      };
       if (existing) {
         await tx.kpiSubmission.update({
           where: { id: existing.id },
@@ -236,6 +241,7 @@ export const POST = wrap(async (req: NextRequest) => {
                   adjustedByUserId: ctx.user.id,
                 }
               : {}),
+            ...snapshot,
             actualResult: actual,
             normalizedActualResult: actual,
             calculatedScore: score,
@@ -258,6 +264,7 @@ export const POST = wrap(async (req: NextRequest) => {
             employeeProfileId: profile.id,
             kpiAssignmentId: a.id,
             submissionMonth: body.month,
+            ...snapshot,
             actualResult: actual,
             normalizedActualResult: actual,
             calculatedScore: score,

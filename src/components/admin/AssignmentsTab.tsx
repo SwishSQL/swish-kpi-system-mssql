@@ -235,10 +235,9 @@ export default function AssignmentsTab() {
             weight: Number(v.weight),
             ...(frequency ? { frequency } : {}),
             // First day of the "from" month, last day of the "to" month, so
-            // the whole of both months counts as due.
-            ...(fromMonth
-              ? { effectiveFrom: new Date(Date.UTC(year, Number(fromMonth) - 1, 1)).toISOString() }
-              : {}),
+            // the whole of both months counts as due. "Start of year" is sent
+            // explicitly - the server's own default is the current month.
+            effectiveFrom: new Date(Date.UTC(year, fromMonth ? Number(fromMonth) - 1 : 0, 1)).toISOString(),
             ...(toMonth
               ? { effectiveTo: new Date(Date.UTC(year, Number(toMonth), 0, 23, 59, 59)).toISOString() }
               : {}),

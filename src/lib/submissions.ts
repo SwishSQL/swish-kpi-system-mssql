@@ -55,41 +55,145 @@ export async function getVacationingEmployeeIds(
 }
 
 /**
- * Active assignments due for the given month, with KPI details. Excludes
- * anyone on vacation that month - see getVacationingEmployeeIds() above. This
- * is the single point every caller (Submissions screen, submit validation,
- * dashboard stats, export) reads "what's due," so marking someone on vacation
- * here is enough to stop requiring and stop counting them everywhere at once.
+ * The database-level rule for "this assignment belongs to this month", shared
+ * by every query that lists, counts or filters a month's KPIs, so the employee
+ * list, the KPI rows, the weight check, the dashboard and the export can never
+ * disagree about which KPIs a month holds.
+ *
+ * An assignment applies to a month when either:
+ *  1. a result is recorded against it for that month - recorded history is
+ *     never hidden, whatever has happened to the assignment or the KPI since; or
+ *  2. its effective window [effectiveFrom, effectiveTo] overlaps the month, and
+ *     it either is still live (assignment and KPI both active) or has a known
+ *     end date. A deactivated assignment whose end was never recorded has no
+ *     knowable window, so without a result it is shown nowhere - rather than in
+ *     every month of the year, which is what put two KPI sets and 200% weight
+ *     on one employee. No end date is invented for it; see
+ *     scripts/report-assignment-history.sql for listing those rows.
+ *
+ * Current status alone never decides it: isActive only says whether an open
+ * window is still running.
+ */
+export function applicableAssignmentWhere(monthKey: string): Prisma.KpiAssignmentWhereInput {
+  const { year } = parseMonthKey(monthKey);
+  const { start, end } = monthBounds(monthKey);
+  return {
+    // A department head's proposal can be assigned ahead of approval, but is
+    // not due for a result until Compliance or an Admin approves it - it
+    // starts appearing on its own the moment that happens.
+    kpi: { approvalStatus: 'APPROVED' },
+    OR: [
+      { submissions: { some: { submissionMonth: monthKey } } },
+      {
+        AND: [
+          { year },
+          { effectiveFrom: { lte: end } },
+          { OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] },
+          { OR: [{ isActive: true, kpi: { isActive: true } }, { effectiveTo: { not: null } }] },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * One row per employee and KPI for a month. Two assignment records of the same
+ * KPI can overlap a month (a re-assignment that didn't close the old one); the
+ * one carrying that month's result wins, otherwise the most recent start.
+ */
+export function dedupeAssignmentsForMonth<
+  T extends { employeeProfileId: string; kpiId: string; effectiveFrom: Date; id: string },
+>(assignments: T[], withResult: Set<string>): T[] {
+  const best = new Map<string, T>();
+  for (const a of assignments) {
+    const key = `${a.employeeProfileId}|${a.kpiId}`;
+    const cur = best.get(key);
+    if (!cur) {
+      best.set(key, a);
+      continue;
+    }
+    const aHas = withResult.has(a.id);
+    const curHas = withResult.has(cur.id);
+    if ((aHas && !curHas) || (aHas === curHas && a.effectiveFrom > cur.effectiveFrom)) best.set(key, a);
+  }
+  return assignments.filter((a) => best.get(`${a.employeeProfileId}|${a.kpiId}`) === a);
+}
+
+/**
+ * Target/threshold/weight as they stood for a recorded result - the snapshot
+ * taken when it was scored - falling back to the assignment's current values
+ * for results recorded before snapshots existed, and for months not yet
+ * submitted. Editing an assignment later therefore never rewrites how an
+ * earlier month reads.
+ */
+export function configForMonth(
+  a: { target: number; threshold: number; weight: number },
+  sub: { targetAtSubmission?: number | null; thresholdAtSubmission?: number | null; weightAtSubmission?: number | null } | null | undefined
+): { target: number; threshold: number; weight: number } {
+  return {
+    target: sub?.targetAtSubmission ?? a.target,
+    threshold: sub?.thresholdAtSubmission ?? a.threshold,
+    weight: sub?.weightAtSubmission ?? a.weight,
+  };
+}
+
+/**
+ * Assignments applicable to the given month (see applicableAssignmentWhere),
+ * with KPI details. Excludes anyone on vacation that month - see
+ * getVacationingEmployeeIds() above. This is the single point every caller
+ * (Submissions screen, submit validation, dashboard stats, export) reads
+ * "what's due," so marking someone on vacation here is enough to stop
+ * requiring and stop counting them everywhere at once.
  */
 export async function getDueAssignments(monthKey: string, employeeProfileIds: string[] | null) {
-  const { year, month } = parseMonthKey(monthKey);
-  const { start, end } = monthBounds(monthKey);
+  const { month } = parseMonthKey(monthKey);
   const [assignments, onVacation] = await Promise.all([
     db.kpiAssignment.findMany({
       where: {
-        year,
-        effectiveFrom: { lte: end },
         AND: [
-          { OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] },
-          // A deactivated assignment drops out of the months after it, but a month
-          // where it already has a recorded result keeps showing it - otherwise
-          // deactivating a KPI made last month's scored result vanish from the
-          // employee's page and their scorecard.
-          { OR: [{ isActive: true }, { submissions: { some: { submissionMonth: monthKey } } }] },
+          applicableAssignmentWhere(monthKey),
+          {
+            ...(employeeProfileIds ? { employeeProfileId: { in: employeeProfileIds } } : {}),
+            employee: { isActive: true },
+          },
         ],
-        ...(employeeProfileIds ? { employeeProfileId: { in: employeeProfileIds } } : {}),
-        employee: { isActive: true },
-        // A department head's proposal can be assigned ahead of approval, but is
-        // not due for a result until Compliance or an Admin approves it - it
-        // starts appearing on its own the moment that happens.
-        kpi: { isActive: true, approvalStatus: 'APPROVED' },
       },
-      include: { kpi: true },
+      include: {
+        kpi: true,
+        submissions: { where: { submissionMonth: monthKey }, select: { id: true } },
+      },
       orderBy: { kpi: { kpiCode: 'asc' } },
     }),
     getVacationingEmployeeIds(monthKey, employeeProfileIds),
   ]);
-  return assignments.filter((a) => isDueInMonth(a.frequency, month) && !onVacation.has(a.employeeProfileId));
+  const withResult = new Set(assignments.filter((a) => a.submissions.length > 0).map((a) => a.id));
+  return dedupeAssignmentsForMonth(assignments, withResult)
+    .filter((a) => isDueInMonth(a.frequency, month) && !onVacation.has(a.employeeProfileId))
+    .map(({ submissions: _s, ...a }) => a);
+}
+
+/**
+ * The end date recorded when an open-ended assignment is deactivated without
+ * one being given: the last moment of the month before `now`. The current
+ * month is the one it stops applying to; any result already recorded for it
+ * keeps it visible there regardless (rule 1 above). Never before the start,
+ * so an assignment switched off in the month it began simply applies nowhere.
+ */
+export function defaultEffectiveTo(effectiveFrom: Date, now = new Date()): Date {
+  const endOfPrevMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0, 23, 59, 59));
+  return endOfPrevMonth < effectiveFrom ? new Date(effectiveFrom.getTime() - 1000) : endOfPrevMonth;
+}
+
+/**
+ * Start date for a new assignment with none given: the first of the current
+ * month for this year's plan, 1 January for any other year's. It used to be
+ * 1 January always, which back-dated every mid-year assignment into months it
+ * never covered.
+ */
+export function defaultEffectiveFrom(year: number, now = new Date()): Date {
+  return year === now.getUTCFullYear()
+    ? new Date(Date.UTC(year, now.getUTCMonth(), 1))
+    : new Date(Date.UTC(year, 0, 1));
 }
 
 export async function getPeriod(monthKey: string) {
@@ -162,7 +266,14 @@ export async function rescoreOpenSubmissions(
     const weighted = weightedScore(score, values.weight);
     await tx.kpiSubmission.update({
       where: { id: s.id },
-      data: { calculatedScore: score, weightedScore: weighted, performanceStatus: perf },
+      data: {
+        calculatedScore: score,
+        weightedScore: weighted,
+        performanceStatus: perf,
+        targetAtSubmission: values.target,
+        thresholdAtSubmission: values.threshold,
+        weightAtSubmission: values.weight,
+      },
     });
     rescored.push({ id: s.id });
   }

@@ -3,7 +3,14 @@ import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { getVisibleScope } from '@/lib/access';
-import { getDueAssignments, getVacationingEmployeeIds, getPeriod, periodIsEditable, parseMonthKey } from '@/lib/submissions';
+import {
+  getDueAssignments,
+  getVacationingEmployeeIds,
+  getPeriod,
+  periodIsEditable,
+  applicableAssignmentWhere,
+  configForMonth,
+} from '@/lib/submissions';
 import { employeeFinalScore } from '@/lib/scoring';
 import {
   authorityIn,
@@ -55,12 +62,15 @@ export const GET = wrap(async (req: NextRequest) => {
   // Narrow to the people who belong on this page before touching their KPI
   // rows: sending all 300-odd employees with every row was three quarters of a
   // megabyte, and most of it was never scrolled to.
-  const { year: viewedYear } = parseMonthKey(monthKey);
+  // Who appears is decided by the same month rule as which KPI rows appear -
+  // see applicableAssignmentWhere() - so nobody is listed for a month that
+  // holds none of their KPIs, and nobody with history in it is left out.
+  const inMonth = applicableAssignmentWhere(monthKey);
   // Everything except the department itself, so the department tabs can be
   // counted against the same search and status filters the list is using.
   const employeeWhereNoDepartment: Prisma.EmployeeProfileWhereInput = {
     isActive: true,
-    assignments: { some: { year: viewedYear, isActive: true } },
+    assignments: { some: inMonth },
     ...(viewScope.employeeProfileIds ? { id: { in: viewScope.employeeProfileIds } } : {}),
     ...(managerEmployeeId ? { directManagerEmployeeId: managerEmployeeId } : {}),
     ...(q
@@ -71,14 +81,17 @@ export const GET = wrap(async (req: NextRequest) => {
             {
               assignments: {
                 some: {
-                  year: viewedYear,
-                  isActive: true,
-                  kpi: {
-                    OR: [
-                      { kpiCode: { contains: q } },
-                      { kpiName: { contains: q } },
-                    ],
-                  },
+                  AND: [
+                    inMonth,
+                    {
+                      kpi: {
+                        OR: [
+                          { kpiCode: { contains: q } },
+                          { kpiName: { contains: q } },
+                        ],
+                      },
+                    },
+                  ],
                 },
               },
             },
@@ -86,7 +99,7 @@ export const GET = wrap(async (req: NextRequest) => {
         }
       : {}),
     ...(kpiFilter
-      ? { assignments: { some: { year: viewedYear, isActive: true, kpiId: kpiFilter } } }
+      ? { assignments: { some: { AND: [inMonth, { kpiId: kpiFilter }] } } }
       : {}),
     // Status filters look at this month's results, so they narrow the people
     // listed rather than blanking rows inside a page.
@@ -124,7 +137,7 @@ export const GET = wrap(async (req: NextRequest) => {
   const statusProfiles = await db.employeeProfile.findMany({
     where: {
       isActive: true,
-      assignments: { some: { year: viewedYear, isActive: true } },
+      assignments: { some: inMonth },
       ...(viewScope.employeeProfileIds ? { id: { in: viewScope.employeeProfileIds } } : {}),
     },
     select: { id: true, departmentId: true },
@@ -275,6 +288,7 @@ export const GET = wrap(async (req: NextRequest) => {
 
     const rows = empAssignments.map((a) => {
       const sub = subByAssignment.get(a.id) ?? null;
+      const cfg = configForMonth(a, sub);
       return {
         assignmentId: a.id,
         kpi: {
@@ -286,9 +300,9 @@ export const GET = wrap(async (req: NextRequest) => {
           varianceIndicator: a.kpi.varianceIndicator,
           matrixType: a.kpi.matrixType,
         },
-        target: a.target,
-        threshold: a.threshold,
-        weight: a.weight,
+        target: cfg.target,
+        threshold: cfg.threshold,
+        weight: cfg.weight,
         frequency: a.frequency,
         formOfSubmission: a.formOfSubmission,
         submission: sub

@@ -252,6 +252,15 @@ model KpiSubmission {
   normalizedActualResult      Float
   calculatedScore             Float
   weightedScore               Float
+  // The assignment's target/threshold/weight this result was scored against,
+  // so a later edit to the assignment never changes how this month reads.
+  // Null for results recorded before these columns existed - those fall back
+  // to the assignment's current values (see configForMonth() in
+  // src/lib/submissions.ts); nothing is back-filled, since the values that
+  // applied at the time cannot be known for certain.
+  targetAtSubmission          Float?
+  thresholdAtSubmission       Float?
+  weightAtSubmission          Float?
   // Each KPI travels the approval chain on its own, so one can be signed off
   // while another is still being queried. SubmissionApproval.stage is the
   // rollup of these - see rollupStage() in src/lib/approvals.ts.
