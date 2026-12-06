@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { canAccessProfile } from '@/lib/access';
-import { getPeriod, periodIsEditable } from '@/lib/submissions';
+import { getPeriod, periodIsEditable, configForMonth } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { computeScore, performanceStatus, weightedScore, normalizeManualInput } from '@/lib/scoring';
 import { refreshMonthStage, submissionWithContext } from '@/lib/kpiApproval';
@@ -120,24 +120,27 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   }
 
   // Rescore only when the number actually moved.
+  // Scored against the configuration this month was recorded under, not
+  // whatever the assignment says today.
+  const cfg = configForMonth(assignment, submission);
   let scored: { actual: number; score: number; weighted: number; perf: string } | null = null;
   if (body.actualResult !== undefined) {
     const actual = normalizeManualInput(body.actualResult);
     const score = computeScore({
       variance: assignment.kpi.varianceIndicator as 'U' | 'D',
       actual,
-      target: assignment.target,
+      target: cfg.target,
       matrixType: assignment.kpi.matrixType as 'UNIT' | 'TIME' | 'PERCENTAGE',
     });
     scored = {
       actual,
       score,
-      weighted: weightedScore(score, assignment.weight),
+      weighted: weightedScore(score, cfg.weight),
       perf: performanceStatus(
         assignment.kpi.varianceIndicator as 'U' | 'D',
         actual,
-        assignment.target,
-        assignment.threshold
+        cfg.target,
+        cfg.threshold
       ),
     };
   }
@@ -185,6 +188,9 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
               calculatedScore: scored.score,
               weightedScore: scored.weighted,
               performanceStatus: scored.perf as any,
+              targetAtSubmission: cfg.target,
+              thresholdAtSubmission: cfg.threshold,
+              weightAtSubmission: cfg.weight,
             }
           : {}),
         ...(body.comment !== undefined ? { comment: body.comment } : {}),

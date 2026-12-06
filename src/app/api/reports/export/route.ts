@@ -3,7 +3,7 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { getVisibleScope } from '@/lib/access';
 import { logAudit } from '@/lib/audit';
-import { getDueAssignments, getVacationingEmployeeIds } from '@/lib/submissions';
+import { getDueAssignments, getVacationingEmployeeIds, configForMonth } from '@/lib/submissions';
 import { STAGE_LABEL, type Stage } from '@/lib/approvals';
 
 export const dynamic = 'force-dynamic';
@@ -65,6 +65,7 @@ export const GET = wrap(async (req: NextRequest) => {
   ];
   const rows = assignments.map((a) => {
     const s = byAssignmentId.get(a.id) ?? null;
+    const cfg = configForMonth(a, s);
     return [
       monthKey,
       a.employee.department?.name ?? '',
@@ -73,9 +74,9 @@ export const GET = wrap(async (req: NextRequest) => {
       a.kpi.kpiCode,
       a.kpi.kpiName,
       a.kpi.varianceIndicator,
-      a.target,
-      a.threshold,
-      a.weight,
+      cfg.target,
+      cfg.threshold,
+      cfg.weight,
       s?.actualResult ?? '',
       s?.calculatedScore ?? '',
       s?.weightedScore ?? '',

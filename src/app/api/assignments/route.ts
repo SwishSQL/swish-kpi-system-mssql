@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { round2 } from '@/lib/scoring';
+import { defaultEffectiveFrom } from '@/lib/submissions';
 
 export const dynamic = 'force-dynamic';
 
@@ -108,8 +109,8 @@ const createSchema = z.object({
   weight: z.number().min(0).max(100),
   frequency: z.string().max(50).optional(),
   formOfSubmission: z.string().max(500).optional(),
-  // Which months this KPI is due in. effectiveFrom defaults to the start of
-  // the year (due all year, as it always was); effectiveTo left out means
+  // Which months this KPI is due in. effectiveFrom defaults to the current
+  // month (see defaultEffectiveFrom); effectiveTo left out means
   // "until further notice". getDueAssignments() already filters on both, so
   // a KPI needed for one month only is from/to inside that same month.
   effectiveFrom: z.string().optional(),
@@ -152,27 +153,40 @@ export const POST = wrap(async (req: NextRequest) => {
     throw new ApiError(409, `${kpi.kpiCode} was rejected and cannot be assigned.`);
   }
 
+  // The month this assignment starts to apply. Without one it is the current
+  // month (this year's plan) - never back-dated to January, which made a KPI
+  // assigned in August show up in every month since.
+  const newFrom = body.effectiveFrom ? new Date(body.effectiveFrom) : defaultEffectiveFrom(body.year);
+  const newTo = body.effectiveTo ? new Date(body.effectiveTo) : null;
+  if (Number.isNaN(newFrom.getTime()) || (newTo && Number.isNaN(newTo.getTime()))) {
+    throw new ApiError(400, 'The effective dates are not valid.');
+  }
+  if (newFrom.getUTCFullYear() !== body.year) {
+    throw new ApiError(400, `The start month must fall within ${body.year}.`);
+  }
+  if (newTo && newTo < newFrom) throw new ApiError(400, 'The end month is before the start month.');
+
   // A second assignment of the same KPI is only a duplicate if their months
   // overlap - Jan-Jun and Jul-Dec of one KPI are fine, but any month covered
-  // twice would be due twice and count its weight twice. This used to look only
-  // for an open-ended one (effectiveTo null), which a month-limited assignment
-  // slipped straight past.
-  const newFrom = body.effectiveFrom ? new Date(body.effectiveFrom) : new Date(Date.UTC(body.year, 0, 1));
-  const newTo = body.effectiveTo ? new Date(body.effectiveTo) : null;
+  // twice would be due twice and count its weight twice. A deactivated one
+  // still covers its months when its end is recorded (applicableAssignmentWhere),
+  // so it counts too.
   const existing = await db.kpiAssignment.findFirst({
     where: {
       employeeProfileId: employee.id,
       kpiId: kpi.id,
       year: body.year,
-      isActive: true,
       ...(newTo ? { effectiveFrom: { lte: newTo } } : {}),
-      OR: [{ effectiveTo: null }, { effectiveTo: { gte: newFrom } }],
+      AND: [
+        { OR: [{ effectiveTo: null }, { effectiveTo: { gte: newFrom } }] },
+        { OR: [{ isActive: true }, { effectiveTo: { not: null } }] },
+      ],
     },
   });
   if (existing) {
     throw new ApiError(
       409,
-      `An active ${body.year} assignment of ${kpi.kpiCode} for this employee already covers some of those months. Edit it instead of creating a duplicate.`
+      `An ${body.year} assignment of ${kpi.kpiCode} for this employee already covers some of those months. Edit it instead of creating a duplicate.`
     );
   }
 
@@ -186,8 +200,8 @@ export const POST = wrap(async (req: NextRequest) => {
       weight: body.weight,
       frequency: body.frequency || kpi.frequency,
       formOfSubmission: body.formOfSubmission || kpi.formOfSubmission,
-      effectiveFrom: body.effectiveFrom ? new Date(body.effectiveFrom) : new Date(Date.UTC(body.year, 0, 1)),
-      effectiveTo: body.effectiveTo ? new Date(body.effectiveTo) : null,
+      effectiveFrom: newFrom,
+      effectiveTo: newTo,
     },
   });
   await logAudit(db, {
