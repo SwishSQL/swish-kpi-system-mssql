@@ -483,3 +483,23 @@ model SystemSetting {
   value     String   @db.NVarChar(Max)
   updatedAt DateTime @updatedAt
 }
+
+// Outcome of the last push of one employee-month to Menaitech (see
+// src/lib/menaitech.ts). The push itself is a full reconcile, so this is only
+// a status board: FAILED/SKIPPED rows are what the admin "Sync to Menaitech"
+// action retries, and `detail` says why.
+model MenaitechSyncLog {
+  id                String   @id @default(cuid())
+  employeeProfileId String
+  submissionMonth   String // "YYYY-MM"
+  // SYNCED | PARTIAL | CLEARED | SKIPPED | FAILED
+  status            String
+  kpisSynced        Int      @default(0)
+  finalScore        Float?
+  detail            String   @default("") @db.NVarChar(Max)
+  attempts          Int      @default(1)
+  syncedAt          DateTime @default(now())
+
+  @@unique([employeeProfileId, submissionMonth])
+  @@index([status])
+}

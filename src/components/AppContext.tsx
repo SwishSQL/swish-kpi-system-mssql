@@ -21,6 +21,7 @@ export interface Me {
   } | null;
   permissions: string[];
   hasReports: boolean;
+  canMenaitechSync?: boolean;
   managedDepartmentIds: string[];
   canSwitchDepartments: boolean;
 }

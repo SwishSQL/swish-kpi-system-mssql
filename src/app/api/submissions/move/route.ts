@@ -5,6 +5,7 @@ import { wrap, getCtx, ApiError } from '@/lib/api';
 import { getPeriod } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { authorityOver } from '@/lib/approvals';
+import { queueMenaitechSync } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
 
@@ -103,6 +104,9 @@ export const POST = wrap(async (req: NextRequest) => {
       userAgent: ctx.ua,
     });
   });
+
+  queueMenaitechSync(profile.id, body.fromMonth);
+  queueMenaitechSync(profile.id, body.toMonth);
 
   return NextResponse.json({
     ok: true,

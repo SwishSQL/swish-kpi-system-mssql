@@ -17,6 +17,7 @@ const I = {
   permissions: <path d="M12 3l7 3v5c0 4.4-3 8.4-7 9.5-4-1.1-7-5.1-7-9.5V6l7-3ZM9.5 12l2 2 3.5-3.5" />,
   import: <path d="M12 4v10M8 10l4 4 4-4M5 19h14" />,
   audit: <path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5M18.4 3.6a2 2 0 0 1 2.8 2.8L13 14.6 9 15.4l.8-4L18.4 3.6Z" />,
+  sync: <path d="M4 4v6h6M20 20v-6h-6M5.6 15a7 7 0 0 0 12.3 2.3M18.4 9A7 7 0 0 0 6.1 6.7" />,
   logout: <path d="M15 12H4M8 8l-4 4 4 4M12 4h6a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6" />,
 };
 
@@ -43,6 +44,7 @@ export default function Sidebar() {
     { key: 'permissions', label: 'Permissions', icon: I.permissions, show: can('permissions.manage') },
     { key: 'import', label: 'Import Data', icon: I.import, show: can('imports.run') },
     { key: 'audit', label: 'Audit Log', icon: I.audit, show: can('audit_logs.view') },
+    { key: 'menaitech', label: 'Menaitech Sync', icon: I.sync, show: !!me?.canMenaitechSync },
   ].filter((x) => x.show);
 
   async function logout() {
