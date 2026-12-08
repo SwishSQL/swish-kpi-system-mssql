@@ -1554,147 +1554,40 @@ function EmployeeCard({
         })}
       </div>
 
-      {/* Desktop: compact table */}
-      <div className={simple ? 'hidden' : 'hidden lg:block table-scroll'}>
-        <table className="w-full min-w-[1000px]">
-          <thead className="bg-slate-50/60">
-            <tr>
-              <th className="table-th w-6"></th>
-              <th className="table-th">Code</th>
-              <th className="table-th">KPI</th>
-              <th className="table-th">Target</th>
-              <th className="table-th">Thresh.</th>
-              <th className="table-th">Wt%</th>
-              <th className="table-th">Var</th>
-              <th className="table-th">Actual</th>
-              <th className="table-th">Evidence</th>
-              <th className="table-th">Score</th>
-              <th className="table-th">Status</th>
-              <th className="table-th">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {emp.rows.map((row: any) => {
-              const vm = viewModel(row);
-              return (
-                <RowGroup key={row.assignmentId}>
-                  <tr className="border-t border-slate-100 hover:bg-slate-50/50">
-                    <td className="table-td"></td>
-                    <td className="table-td whitespace-nowrap">
-                      <div className="font-mono text-xs">{row.kpi.code}</div>
-                      <div className="mt-1">
-                        <DetailsButton open={vm.isOpen} onClick={() => toggle(row.assignmentId)} />
-                      </div>
-                    </td>
-                    <td className="table-td max-w-[280px]">
-                      <div className="truncate" title={row.kpi.name}>{row.kpi.name}</div>
-                      <div className="mt-1">
-                        <CommentsButton
-                          count={commentCount(row, vm)}
-                          open={!!commentsOpen[row.assignmentId]}
-                          onClick={() => toggleComments(row.assignmentId)}
-                        />
-                      </div>
-                      <ReviewNote row={row} />
-                    </td>
-                    <td className="table-td">{fmt(row.target)}</td>
-                    <td className="table-td">{fmt(row.threshold)}</td>
-                    <td className="table-td">{fmt(row.weight)}</td>
-                    <td className="table-td">
-                      <span title={row.kpi.varianceIndicator === 'U' ? 'Higher is better' : 'Lower is better'}>
-                        {row.kpi.varianceIndicator === 'U' ? '↑ U' : '↓ D'}
-                      </span>
-                    </td>
-                    <td className="table-td">
-                      {rowEditable(row) ? (
-                        <input
-                          type="number"
-                          step="any"
-                          className="input w-24 !py-1"
-                          value={vm.entry.actual}
-                          onChange={(e) => setActual(row.assignmentId, e.target.value)}
-                        />
-                      ) : (
-                        <span>{vm.saved ? fmt(row.submission.actualResult) : '—'}</span>
-                      )}
-                    </td>
-                    <td className="table-td whitespace-nowrap">
-                      <AttachButton
-                        canEdit={rowEditable(row)}
-                        attachments={vm.atts}
-                        onUpload={(files) => uploadFiles(row.assignmentId, files)}
-                        uploading={!!uploading[row.assignmentId]}
-                      />
-                      <ClearButton
-                        show={rowEditable(row)}
-                  hasResult={!!row.submission}
-                        busy={!!clearing[row.assignmentId]}
-                        onClear={() => clearRow(row)}
-                      />
-                    </td>
-                    <td className="table-td font-semibold">
-                      {vm.score !== null && vm.score !== undefined ? `${fmt(vm.score)}%` : '—'}
-                    </td>
-                    <td className="table-td">
-                      <div className="flex flex-col gap-0.5">
-                        <span className={`badge ${SUB_BADGE[vm.subStatus] ?? 'bg-slate-100 text-slate-500'}`}>
-                          {vm.subStatus.replace(/_/g, ' ')}
-                        </span>
-                        {/* Where this KPI has reached on its own, which may differ
-                            from every other row on the card. */}
-                        {row.submission?.stage && (
-                          <span className={`badge ${STAGE_BADGE[row.submission.stage] ?? 'bg-slate-100 text-slate-600'}`}>
-                            {row.submission.stageLabel}
-                          </span>
-                        )}
-                        {vm.perf && <span className={`badge ${PERF_BADGE[vm.perf]}`}>{PERF_SHORT[vm.perf]}</span>}
-                        <WaitingOn row={row} compact />
-                      </div>
-                    </td>
-                    <td className="table-td whitespace-nowrap">
-                      <RowActions
-                        row={row}
-                        busy={!!rowBusy[row.assignmentId]}
-                        onEdit={() => openRowEdit(row)}
-                        onApprove={() => approveRow(row)}
-                        onRevert={() => revertRow(row)}
-                  onReject={() => openReject([row])}
-                  selected={!!selected[row.assignmentId]}
-                  onSelect={(v: boolean) => setSelected((p) => ({ ...p, [row.assignmentId]: v }))}
-                      />
-                    </td>
-                  </tr>
-                  {commentsOpen[row.assignmentId] && (
-                    <tr className="bg-slate-50/70 border-t border-slate-100">
-                      <td></td>
-                      <td colSpan={11} className="px-3 py-3">
-                        <CommentsPanel
-                          row={row}
-                          vm={vm}
-                          canEdit={rowEditable(row)}
-                          onComment={(v) => setComment(row.assignmentId, v)}
-                        />
-                      </td>
-                    </tr>
-                  )}
-                  {vm.isOpen && (
-                    <tr className="bg-slate-50/70 border-t border-slate-100">
-                      <td></td>
-                      <td colSpan={11} className="px-3 py-3">
-                        <RowDetails
-                          row={row}
-                          vm={vm}
-                          canEdit={rowEditable(row)}
-                          onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
-                        />
-                      </td>
-                    </tr>
-                  )}
-                </RowGroup>
-              );
-            })}
-          </tbody>
-        </table>
+      {/* Desktop: one row per KPI */}
+      <div className={simple ? 'hidden' : 'hidden lg:block space-y-3 p-3'}>
+        {emp.rows.map((row: any) => {
+          const vm = viewModel(row);
+          return (
+            <KpiRow
+              key={row.assignmentId}
+              row={row}
+              vm={vm}
+              editable={rowEditable(row)}
+              busy={!!rowBusy[row.assignmentId]}
+              uploading={!!uploading[row.assignmentId]}
+              commentsOpen={!!commentsOpen[row.assignmentId]}
+              selected={!!selected[row.assignmentId]}
+              onSelect={(v: boolean) => setSelected((p) => ({ ...p, [row.assignmentId]: v }))}
+              onToggleDetails={() => toggle(row.assignmentId)}
+              onToggleComments={() => toggleComments(row.assignmentId)}
+              onActual={(v: string) => setActual(row.assignmentId, v)}
+              onUpload={(files) => uploadFiles(row.assignmentId, files)}
+              onClear={() => clearRow(row)}
+              clearing={!!clearing[row.assignmentId]}
+              onEdit={() => openRowEdit(row)}
+              onApprove={() => approveRow(row)}
+              onReject={() => openReject([row])}
+              onRevert={() => revertRow(row)}
+              commentsPanel={
+                <CommentsPanel row={row} vm={vm} canEdit={rowEditable(row)} onComment={(v) => setComment(row.assignmentId, v)} />
+              }
+              detailsPanel={
+                <RowDetails row={row} vm={vm} canEdit={rowEditable(row)} onRemove={(attId) => removeAttachment(row.assignmentId, attId)} />
+              }
+            />
+          );
+        })}
       </div>
 
       {simple && emp.canSubmit && (
@@ -2173,6 +2066,335 @@ function CommentsPanel({
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ KPI row */
+
+/** One small stroke icon for the Actions menu. */
+function MenuIcon({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={d} />
+    </svg>
+  );
+}
+const ICON = {
+  check: 'm4 10.5 4 4 8-9',
+  x: 'm5 5 10 10M15 5 5 15',
+  edit: 'M4 16h3l8.5-8.5a1.8 1.8 0 0 0-3-3L4 13v3Z',
+  clip: 'm15.5 9.5-5.6 5.6a3.2 3.2 0 0 1-4.5-4.5l6-6a2.1 2.1 0 0 1 3 3l-6 6a1 1 0 0 1-1.5-1.5l5.4-5.4',
+  trash: 'M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6',
+  back: 'M8 5 4 9l4 4M4 9h8a4 4 0 0 1 0 8h-2',
+  upload: 'M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 15v1h12v-1',
+};
+
+interface MenuItem {
+  key: string;
+  label: string;
+  icon: string;
+  onClick: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  title?: string;
+}
+
+/**
+ * A dropdown that floats above everything else, so it is never clipped by the
+ * card or the page it sits in, and opens upward when there is no room below.
+ */
+function ActionsMenu({ items, busy }: { items: MenuItem[]; busy?: boolean }) {
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!pos) return;
+    const close = () => setPos(null);
+    const away = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest?.('[data-actions-menu]') && !btn.current?.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [pos]);
+  if (items.length === 0) return null;
+  const toggle = () => {
+    if (pos) return setPos(null);
+    const r = btn.current!.getBoundingClientRect();
+    const right = window.innerWidth - r.right;
+    setPos(window.innerHeight - r.bottom < 60 + items.length * 40 ? { bottom: window.innerHeight - r.top + 6, right } : { top: r.bottom + 6, right });
+  };
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        onClick={toggle}
+        disabled={busy}
+        aria-haspopup="menu"
+        aria-expanded={!!pos}
+        className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-2 text-[13px] font-medium text-white shadow-sm transition-colors hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 disabled:opacity-60"
+      >
+        {busy ? 'Working…' : 'Actions'}
+        <svg viewBox="0 0 20 20" className={`h-4 w-4 transition-transform ${pos ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="m5 8 5 5 5-5" />
+        </svg>
+      </button>
+      {pos && (
+        <div
+          data-actions-menu
+          role="menu"
+          style={{ position: 'fixed', top: pos.top, bottom: pos.bottom, right: pos.right }}
+          className="z-50 w-56 rounded-xl bg-white p-1.5 shadow-xl ring-1 ring-slate-200"
+        >
+          {items.map((it) => (
+            <button
+              key={it.key}
+              type="button"
+              role="menuitem"
+              disabled={it.disabled}
+              title={it.title}
+              onClick={() => {
+                setPos(null);
+                it.onClick();
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                it.danger ? 'text-red-600 hover:bg-red-50' : 'text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <MenuIcon d={it.icon} />
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+const PERF_CHIP: Record<string, { label: string; cls: string; dot: string }> = {
+  TARGET_ACHIEVED: { label: 'On Target', cls: 'bg-emerald-50 text-emerald-800', dot: 'bg-emerald-500' },
+  BETWEEN_TARGET_AND_THRESHOLD: { label: 'Below Target', cls: 'bg-amber-50 text-amber-800', dot: 'bg-amber-500' },
+  BELOW_THRESHOLD: { label: 'Below Threshold', cls: 'bg-red-50 text-red-700', dot: 'bg-red-500' },
+};
+
+function achievementClass(score: number | null | undefined): string {
+  if (score === null || score === undefined) return 'bg-slate-100 text-slate-400';
+  if (score >= 100) return 'bg-emerald-100 text-emerald-700';
+  if (score >= 60) return 'bg-amber-100 text-amber-700';
+  return 'bg-red-100 text-red-700';
+}
+
+/**
+ * One KPI as a single row: what it is, the numbers, how it scored, where it
+ * stands and who has to move it next - with every action behind one menu.
+ * Desktop only; phones keep the stacked card.
+ */
+function KpiRow({
+  row,
+  vm,
+  editable,
+  busy,
+  uploading,
+  commentsOpen,
+  selected,
+  onSelect,
+  onToggleDetails,
+  onToggleComments,
+  onActual,
+  onUpload,
+  onClear,
+  clearing,
+  onEdit,
+  onApprove,
+  onReject,
+  onRevert,
+  commentsPanel,
+  detailsPanel,
+}: {
+  row: any;
+  vm: any;
+  editable: boolean;
+  busy: boolean;
+  uploading: boolean;
+  commentsOpen: boolean;
+  selected: boolean;
+  onSelect: (v: boolean) => void;
+  onToggleDetails: () => void;
+  onToggleComments: () => void;
+  onActual: (v: string) => void;
+  onUpload: (files: File[]) => void;
+  onClear: () => void;
+  clearing: boolean;
+  onEdit: () => void;
+  onApprove: () => void;
+  onReject: () => void;
+  onRevert: () => void;
+  commentsPanel: React.ReactNode;
+  detailsPanel: React.ReactNode;
+}) {
+  const sub = row.submission;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const nFiles = vm.atts.length;
+  const canAttach = editable && nFiles < MAX_FILES_PER_KPI;
+  const perf = vm.perf ? PERF_CHIP[vm.perf] : null;
+  const who = sub?.waitingOn;
+  const selectable = !!sub && (!!sub.canApproveAs || !!sub.canReject);
+
+  const items: MenuItem[] = [];
+  if (sub?.canApproveAs)
+    items.push({ key: 'approve', label: 'Approve', icon: ICON.check, onClick: onApprove, title: `${LEVEL_LABEL[sub.canApproveAs] ?? 'Approve'} - this KPI only` });
+  if (sub?.canReject)
+    items.push({ key: 'reject', label: sub.canApproveAs === 'COMPLIANCE' ? 'Return' : 'Reject', icon: ICON.x, onClick: onReject, danger: true });
+  if (sub?.canEdit) items.push({ key: 'edit', label: 'Edit', icon: ICON.edit, onClick: onEdit, title: `Edit ${row.kpi.code} on its own` });
+  if (canAttach)
+    items.push({ key: 'attach', label: 'Attach files', icon: ICON.upload, onClick: () => fileInput.current?.click(), title: `Up to ${MAX_FILES_PER_KPI - nFiles} more` });
+  if (sub || editable) items.push({ key: 'files', label: 'Manage attachments', icon: ICON.clip, onClick: onToggleDetails });
+  if (sub?.canRevert) items.push({ key: 'revert', label: 'Back one stage', icon: ICON.back, onClick: onRevert });
+  if (editable && sub) items.push({ key: 'clear', label: 'Clear', icon: ICON.trash, onClick: onClear, danger: true, title: 'Delete this result and its attachments' });
+
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5 xl:flex-nowrap">
+        {selectable && (
+          <input
+            type="checkbox"
+            className="h-4 w-4 shrink-0 rounded border-slate-300"
+            checked={selected}
+            onChange={(e) => onSelect(e.target.checked)}
+            aria-label={`Select ${row.kpi.code}`}
+            title="Select for a bulk approve or reject"
+          />
+        )}
+
+        {/* What it is */}
+        <div className="min-w-0 flex-1 basis-[230px]">
+          <div className="flex items-center gap-3">
+            <span className="shrink-0 rounded-lg bg-brand-50 px-2.5 py-1 font-mono text-[13px] font-semibold text-brand-700">{row.kpi.code}</span>
+            <span className="truncate text-[15px] font-semibold text-slate-800" title={row.kpi.name}>{row.kpi.name}</span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <DetailsButton open={vm.isOpen} onClick={onToggleDetails} />
+            <CommentsButton count={commentCount(row, vm)} open={commentsOpen} onClick={onToggleComments} />
+          </div>
+        </div>
+
+        {/* The numbers */}
+        <dl className="flex shrink-0 items-center gap-4 text-center">
+          <div title={`Threshold ${fmt(row.threshold)}`}>
+            <dt className="text-[11.5px] text-slate-500">Target</dt>
+            <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">{fmt(row.target)}</dd>
+          </div>
+          <div>
+            <dt className="text-[11.5px] text-slate-500">Actual</dt>
+            <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">
+              {editable ? (
+                <input
+                  type="number"
+                  step="any"
+                  aria-label={`Actual result for ${row.kpi.code}`}
+                  className="input w-[72px] !py-1 text-center"
+                  value={vm.entry.actual}
+                  onChange={(e) => onActual(e.target.value)}
+                />
+              ) : vm.saved ? (
+                fmt(sub.actualResult)
+              ) : (
+                '—'
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11.5px] text-slate-500">Weight</dt>
+            <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">{fmt(row.weight)}</dd>
+          </div>
+          <div>
+            <dt className="text-[11.5px] text-slate-500">Var.</dt>
+            <dd className="mt-0.5">
+              <span
+                className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[13px] font-medium text-slate-700"
+                title={row.kpi.varianceIndicator === 'U' ? 'Higher is better' : 'Lower is better'}
+              >
+                {row.kpi.varianceIndicator === 'U' ? '↑ U' : '↓ D'}
+              </span>
+            </dd>
+          </div>
+        </dl>
+
+        {/* How it scored */}
+        <div className="shrink-0 border-l border-slate-200 pl-4 text-center">
+          <div className="text-[11.5px] text-slate-500">Achievement</div>
+          <div className={`mt-1 inline-block min-w-[72px] rounded-full px-2.5 py-1 text-[15px] font-semibold tabular-nums ${achievementClass(vm.score)}`}>
+            {vm.score !== null && vm.score !== undefined ? `${fmt(vm.score)}%` : '—'}
+          </div>
+        </div>
+
+        {/* Where it stands */}
+        <div className="min-w-[170px] flex-1 basis-[190px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`rounded-full px-3 py-1 text-[13px] font-medium ${SUB_BADGE[vm.subStatus] ?? 'bg-slate-100 text-slate-500'}`}>
+              {vm.subStatus.charAt(0) + vm.subStatus.slice(1).toLowerCase().replace(/_/g, ' ')}
+            </span>
+            {sub?.stage === 'APPROVED' && (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-[13px] font-medium text-emerald-700">Approved</span>
+            )}
+            {perf && (
+              <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium ${perf.cls}`}>
+                <i className={`h-2 w-2 rounded-full ${perf.dot}`} aria-hidden />
+                {perf.label}
+              </span>
+            )}
+          </div>
+          {who && (
+            <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-slate-500">
+              <svg viewBox="0 0 20 20" className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+                <circle cx="10" cy="7" r="3" />
+                <path d="M4 16c.8-3 3.2-4 6-4s5.2 1 6 4" />
+              </svg>
+              <span>
+                Waiting on: <b className="font-medium text-slate-700">{who}</b>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Evidence and actions */}
+        <button
+          type="button"
+          onClick={onToggleDetails}
+          title={nFiles === 0 ? 'No files attached' : `${nFiles} file${nFiles === 1 ? '' : 's'} attached`}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-[13.5px] ${
+            nFiles === 0 && editable ? 'border-red-200 bg-red-50 text-red-600' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <MenuIcon d={ICON.clip} />
+          {uploading ? '…' : nFiles}
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            if (files.length) onUpload(files);
+            e.target.value = '';
+          }}
+        />
+        <div className="shrink-0">
+          <ActionsMenu items={items} busy={busy || clearing || uploading} />
+        </div>
+      </div>
+
+      <div className="px-4 pb-3 empty:hidden"><ReviewNote row={row} /></div>
+      {commentsOpen && <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">{commentsPanel}</div>}
+      {vm.isOpen && <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">{detailsPanel}</div>}
     </div>
   );
 }
