@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { canAccessProfile } from '@/lib/access';
-import { getFile, deleteFile } from '@/lib/storage';
+import { getFile, deleteFile, inlineContentType } from '@/lib/storage';
 import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { authorityOver, getChainShape, employeeMayEdit } from '@/lib/approvals';
@@ -26,12 +26,16 @@ export const GET = wrap(async (req: NextRequest, { params }: { params: { id: str
   const canView = await canAccessProfile(ctx, attachment.submission.employeeProfileId, false);
   if (!canView) throw new ApiError(403, 'You cannot access this attachment.');
 
-  const inline = req.nextUrl.searchParams.get('mode') === 'view';
+  // Only a few types are ever shown in the tab; any other file downloads, with
+  // a content type we choose rather than the one the uploader claimed.
+  const viewType = inlineContentType(attachment.originalFileName);
+  const inline = req.nextUrl.searchParams.get('mode') === 'view' && !!viewType;
   const buffer = await getFile(attachment);
   const safeName = attachment.originalFileName.replace(/[^\w.\- ()\[\]]/g, '_');
   return new Response(new Uint8Array(buffer), {
     headers: {
-      'Content-Type': attachment.mimeType,
+      'Content-Type': inline ? viewType! : 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
       'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
       'Content-Length': String(buffer.length),
       'Cache-Control': 'private, no-store',

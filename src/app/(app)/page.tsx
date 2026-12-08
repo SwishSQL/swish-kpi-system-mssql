@@ -1568,7 +1568,6 @@ function EmployeeCard({
                 type="file"
                 multiple
                 className="text-[12px]"
-                accept=".pdf,.xls,.xlsx,.xlsm,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp,.txt"
                 onChange={(e) => setRejectDlg({ ...rejectDlg, files: Array.from(e.target.files ?? []).slice(0, MAX_FILES_PER_KPI) })}
               />
               {rejectDlg.files.length > 0 && (
@@ -2028,7 +2027,6 @@ function AttachButton({
             type="file"
             multiple
             className="hidden"
-            accept=".pdf,.xls,.xlsx,.xlsm,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp,.txt"
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               if (files.length) onUpload(files);

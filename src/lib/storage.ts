@@ -9,11 +9,9 @@ import {
 export const MAX_FILE_SIZE_MB = Number(process.env.MAX_FILE_SIZE_MB || 10);
 export const MAX_FILES_PER_KPI = Number(process.env.MAX_FILES_PER_KPI || 5);
 
-const ALLOWED_EXTENSIONS = new Set([
-  'pdf', 'xls', 'xlsx', 'xlsm', 'csv', 'doc', 'docx',
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'txt',
-]);
-
+// Evidence can be any kind of file - screenshots, reports, e-mails, archives,
+// presentations, recordings. The only things refused are programs that run on
+// their own when opened, which have no place as evidence.
 const BLOCKED_EXTENSIONS = new Set([
   'exe', 'bat', 'cmd', 'com', 'sh', 'ps1', 'msi', 'dll',
   'scr', 'vbs', 'js', 'jar', 'app', 'apk', 'php',
@@ -26,12 +24,30 @@ export function fileExtension(name: string): string {
 
 export function validateUploadFile(name: string, mimeType: string, size: number): string | null {
   const ext = fileExtension(name);
-  if (!ext || BLOCKED_EXTENSIONS.has(ext)) return `File type ".${ext}" is not allowed.`;
-  if (!ALLOWED_EXTENSIONS.has(ext)) return `File type ".${ext}" is not supported. Allowed: PDF, Excel, Word, images, CSV.`;
+  if (BLOCKED_EXTENSIONS.has(ext)) return `Programs (".${ext}") cannot be attached as evidence.`;
   if (size <= 0) return 'File is empty.';
   if (size > MAX_FILE_SIZE_MB * 1024 * 1024) return `File exceeds the ${MAX_FILE_SIZE_MB} MB limit.`;
   if (/(^|\/)(x-msdownload|x-sh|x-executable)/i.test(mimeType)) return 'Executable files are rejected.';
   return null;
+}
+
+/**
+ * Types a browser can show in a tab without running anything. Everything else
+ * is only ever downloaded, so an uploaded .html or .svg cannot execute on this
+ * site's origin.
+ */
+const INLINE_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  txt: 'text/plain; charset=utf-8',
+};
+export function inlineContentType(name: string): string | null {
+  return INLINE_TYPES[fileExtension(name)] ?? null;
 }
 
 export function checksumOf(buffer: Buffer): string {
