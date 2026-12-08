@@ -49,8 +49,16 @@ describe('D scoring (lower is better), Unit/Time matrix', () => {
     expect(computeScore({ variance: 'D', actual: 0, target: 4 })).toBe(100);
     expect(computeScore({ variance: 'D', actual: 0, target: 4, matrixType: 'TIME' })).toBe(100);
   });
-  it('is not capped: lower than target scores above 100', () => {
-    expect(computeScore({ variance: 'D', actual: 1, target: 4 })).toBe(400);
+  it('is capped at 100: better than target is still just 100', () => {
+    expect(computeScore({ variance: 'D', actual: 1, target: 4 })).toBe(100);
+    expect(computeScore({ variance: 'D', actual: 3, target: 5 })).toBe(100);
+    expect(computeScore({ variance: 'D', actual: 0.4, target: 98 })).toBe(100);
+  });
+  it('worse than target scales down: 8 days against 5 = 62.5%', () => {
+    expect(computeScore({ variance: 'D', actual: 8, target: 5 })).toBe(62.5);
+  });
+  it('U stays uncapped: 5 dashboards against 3 = 166.67%', () => {
+    expect(computeScore({ variance: 'U', actual: 5, target: 3 })).toBe(166.67);
   });
 });
 
@@ -59,10 +67,11 @@ describe('D scoring (lower is better), Unit/Time matrix', () => {
 describe('section 6.4 examples (matrix does not change the formula)', () => {
   const cases: [string, 'U' | 'D', 'UNIT' | 'TIME' | 'PERCENTAGE', number, number, number][] = [
     ['Number of Orders', 'U', 'UNIT', 1000, 1200, 120],
-    ['Customer Complaint Rate', 'D', 'PERCENTAGE', 3, 2, 150],
-    ['Number of Complaints', 'D', 'UNIT', 100, 80, 125],
+    ['Customer Complaint Rate', 'D', 'PERCENTAGE', 3, 2, 100],
+    ['Number of Complaints', 'D', 'UNIT', 100, 80, 100],
     ['Sales Revenue', 'U', 'UNIT', 10000, 9000, 90],
-    ['Delivery Time', 'D', 'TIME', 30, 25, 120],
+    ['Delivery Time', 'D', 'TIME', 30, 25, 100],
+    ['Delivery Time (late)', 'D', 'TIME', 30, 40, 75],
     ['Production Output', 'U', 'UNIT', 500, 450, 90],
   ];
   for (const [name, variance, matrixType, target, actual, expected] of cases) {
