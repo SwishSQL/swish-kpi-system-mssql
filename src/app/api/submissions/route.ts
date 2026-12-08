@@ -162,30 +162,27 @@ export const GET = wrap(async (req: NextRequest) => {
     dueIdsByEmployee.set(a.employeeProfileId, list);
   }
   const deptOfProfile = new Map(statusProfiles.map((p) => [p.id, p.departmentId]));
-  // KPI-level picture per department for the cards: every KPI due this month
-  // lands in exactly one of not-yet-submitted / awaiting approval / returned /
-  // approved, so the four add up to what is due.
-  const dueSet = new Set(statusDue.map((a) => a.id));
-  const kpiTally = new Map<
-    string | null,
-    { due: number; submitted: number; pendingSubmission: number; pendingApproval: number; returned: number; approved: number }
-  >();
+  // People per department for the cards. Each person with KPIs due lands in
+  // exactly one of: not submitted (something still missing), returned (any KPI
+  // sent back), awaiting approval (everything in, not yet approved) or
+  // approved - so the four add up to the people counted, and "submitted" is
+  // everyone who is not in the first group.
   const subStateByAssignment = new Map(statusSubs.map((s) => [s.kpiAssignmentId, s]));
-  const profileDept = new Map(statusProfiles.map((p) => [p.id, p.departmentId]));
-  for (const a of statusDue) {
-    const key = profileDept.get(a.employeeProfileId) ?? null;
-    const t = kpiTally.get(key) ?? { due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0 };
-    t.due++;
-    const s = dueSet.has(a.id) ? subStateByAssignment.get(a.id) : undefined;
-    if (!s) t.pendingSubmission++;
-    else {
-      t.submitted++;
-      if (s.submissionStatus === 'REJECTED' || s.submissionStatus === 'REOPENED') t.returned++;
-      else if (s.stage === 'APPROVED') t.approved++;
-      else t.pendingApproval++;
-    }
-    kpiTally.set(key, t);
+  type PeopleTally = { people: number; submitted: number; notSubmitted: number; awaiting: number; returned: number; approved: number };
+  const peopleTally = new Map<string | null, PeopleTally>();
+  for (const [pid, dueIds] of dueIdsByEmployee) {
+    const key = deptOfProfile.get(pid) ?? null;
+    const t = peopleTally.get(key) ?? { people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0 };
+    const states = dueIds.map((id) => subStateByAssignment.get(id));
+    const complete = states.every((x) => !!x);
+    t.people++;
+    if (states.some((x) => x && (x.submissionStatus === 'REJECTED' || x.submissionStatus === 'REOPENED'))) t.returned++;
+    else if (!complete) t.notSubmitted++;
+    else if (states.every((x) => x!.stage === 'APPROVED')) t.approved++;
+    else t.awaiting++;
+    peopleTally.set(key, t);
   }
+  for (const t of peopleTally.values()) t.submitted = t.people - t.notSubmitted;
   const deptTally = new Map<string | null, { total: number; complete: number; started: number }>();
   for (const [pid, dueIds] of dueIdsByEmployee) {
     const key = deptOfProfile.get(pid) ?? null;
@@ -214,8 +211,8 @@ export const GET = wrap(async (req: NextRequest) => {
               : 'PARTIAL',
         submittedCount: t?.complete ?? 0,
         dueCount: t?.total ?? 0,
-        kpis: kpiTally.get(d.departmentId) ?? {
-          due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0,
+        people: peopleTally.get(d.departmentId) ?? {
+          people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0,
         },
       };
     })

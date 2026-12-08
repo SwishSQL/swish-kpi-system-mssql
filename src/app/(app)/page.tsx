@@ -428,19 +428,17 @@ function DepartmentOverview({
   onOpen: (id: string) => void;
   onShowAll: () => void;
 }) {
-  const sum = (k: string) => tabs.reduce((s, t) => s + (t.kpis?.[k] ?? 0), 0);
-  const people = tabs.reduce((s, t) => s + t.employees, 0);
+  const sum = (k: string) => tabs.reduce((s, t) => s + (t.people?.[k] ?? 0), 0);
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
         <span>
-          <b className="text-slate-700">{tabs.length}</b> departments · <b className="text-slate-700">{people}</b> people ·{' '}
-          <b className="text-slate-700">{sum('due')}</b> KPIs due
+          <b className="text-slate-700">{tabs.length}</b> departments · <b className="text-slate-700">{sum('people')}</b> employees
         </span>
         <span className="text-emerald-700">{sum('approved')} approved</span>
-        <span className="text-indigo-700">{sum('pendingApproval')} awaiting approval</span>
+        <span className="text-indigo-700">{sum('awaiting')} awaiting approval</span>
         <span className="text-red-700">{sum('returned')} returned</span>
-        <span className="text-slate-500">{sum('pendingSubmission')} not submitted</span>
+        <span className="text-slate-500">{sum('notSubmitted')} not submitted</span>
         <div className="flex-1" />
         <button className="text-brand-600 hover:underline" onClick={onShowAll}>
           Show everyone
@@ -456,13 +454,13 @@ function DepartmentOverview({
 }
 
 function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
-  const k = t.kpis ?? { due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0 };
-  const pct = (n: number) => (k.due === 0 ? 0 : (n / k.due) * 100);
+  const k = t.people ?? { people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0 };
+  const pct = (n: number) => (k.people === 0 ? 0 : (n / k.people) * 100);
   const needsAttention = k.returned > 0;
   const stats: [string, number, string][] = [
     ['Submitted', k.submitted, 'text-slate-800'],
-    ['Not submitted', k.pendingSubmission, k.pendingSubmission > 0 ? 'text-amber-700' : 'text-slate-400'],
-    ['Awaiting approval', k.pendingApproval, k.pendingApproval > 0 ? 'text-indigo-700' : 'text-slate-400'],
+    ['Not submitted', k.notSubmitted, k.notSubmitted > 0 ? 'text-amber-700' : 'text-slate-400'],
+    ['Awaiting approval', k.awaiting, k.awaiting > 0 ? 'text-indigo-700' : 'text-slate-400'],
     ['Returned', k.returned, k.returned > 0 ? 'text-red-700' : 'text-slate-400'],
     ['Approved', k.approved, k.approved > 0 ? 'text-emerald-700' : 'text-slate-400'],
   ];
@@ -478,7 +476,7 @@ function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
         <div className="min-w-0">
           <div className="font-semibold text-slate-800 truncate" title={t.name}>{t.name}</div>
           <div className="text-[12px] text-slate-500">
-            {t.employees} employee{t.employees === 1 ? '' : 's'} · {k.due} KPI{k.due === 1 ? '' : 's'} due
+            {k.people || t.employees} employee{(k.people || t.employees) === 1 ? '' : 's'}
           </div>
         </div>
         <span className="text-slate-300 text-lg leading-none">›</span>
@@ -486,10 +484,10 @@ function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
 
       <div
         className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-slate-100"
-        title={`${k.approved} approved · ${k.pendingApproval} awaiting approval · ${k.returned} returned · ${k.pendingSubmission} not submitted`}
+        title={`${k.approved} approved · ${k.awaiting} awaiting approval · ${k.returned} returned · ${k.notSubmitted} not submitted`}
       >
         <div className="bg-emerald-500" style={{ width: `${pct(k.approved)}%` }} />
-        <div className="bg-indigo-400" style={{ width: `${pct(k.pendingApproval)}%` }} />
+        <div className="bg-indigo-400" style={{ width: `${pct(k.awaiting)}%` }} />
         <div className="bg-red-400" style={{ width: `${pct(k.returned)}%` }} />
       </div>
 
