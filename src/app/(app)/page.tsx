@@ -443,6 +443,8 @@ function EmployeeCard({
   const [entries, setEntries] = useState<Record<string, { actual: string; comment: string }>>({});
   const [attachments, setAttachments] = useState<Record<string, any[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // KPIs whose comments panel is open, keyed by assignmentId.
+  const [commentsOpen, setCommentsOpen] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   // Set to a target month string while the "move month" dialog is open; null when closed.
   const [moveTo, setMoveTo] = useState<string | null>(null);
@@ -870,6 +872,7 @@ function EmployeeCard({
   const setComment = (id: string, v: string) =>
     setEntries((p) => ({ ...p, [id]: { ...(p[id] ?? { actual: '', comment: '' }), comment: v } }));
   const toggle = (id: string) => setExpanded((p) => ({ ...p, [id]: !p[id] }));
+  const toggleComments = (id: string) => setCommentsOpen((p) => ({ ...p, [id]: !p[id] }));
 
   const submitButton = emp.canSubmit && (
     <button
@@ -1165,9 +1168,7 @@ function EmployeeCard({
                   <div className="font-mono text-[11px] text-slate-400">{row.kpi.code}</div>
                   <div className="text-[13px] font-medium text-slate-800 leading-snug">{row.kpi.name}</div>
                 </div>
-                <button className="text-slate-400 p-1 -mr-1 shrink-0" onClick={() => toggle(row.assignmentId)} aria-label="Details">
-                  {vm.isOpen ? '▾' : '▸'}
-                </button>
+                <DetailsButton open={vm.isOpen} onClick={() => toggle(row.assignmentId)} />
               </div>
 
               <div className="grid grid-cols-4 gap-1 mt-2 text-center">
@@ -1235,9 +1236,15 @@ function EmployeeCard({
                 {vm.perf && <span className={`badge ${PERF_BADGE[vm.perf]}`}>{PERF_LABEL[vm.perf]}</span>}
               </div>
 
+              <WaitingOn row={row} />
               <ReviewNote row={row} />
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <CommentsButton
+                  count={commentCount(row, vm)}
+                  open={!!commentsOpen[row.assignmentId]}
+                  onClick={() => toggleComments(row.assignmentId)}
+                />
                 <RowActions
                   row={row}
                   busy={!!rowBusy[row.assignmentId]}
@@ -1250,12 +1257,19 @@ function EmployeeCard({
                 />
               </div>
 
+              {commentsOpen[row.assignmentId] && (
+                <CommentsPanel
+                  row={row}
+                  vm={vm}
+                  canEdit={rowEditable(row)}
+                  onComment={(v) => setComment(row.assignmentId, v)}
+                />
+              )}
               {vm.isOpen && (
                 <RowDetails
                   row={row}
                   vm={vm}
                   canEdit={rowEditable(row)}
-                  onComment={(v) => setComment(row.assignmentId, v)}
                   onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
                 />
               )}
@@ -1289,14 +1303,22 @@ function EmployeeCard({
               return (
                 <RowGroup key={row.assignmentId}>
                   <tr className="border-t border-slate-100 hover:bg-slate-50/50">
-                    <td className="table-td">
-                      <button className="text-slate-400 hover:text-slate-600" onClick={() => toggle(row.assignmentId)} title="Details">
-                        {vm.isOpen ? '▾' : '▸'}
-                      </button>
+                    <td className="table-td"></td>
+                    <td className="table-td whitespace-nowrap">
+                      <div className="font-mono text-xs">{row.kpi.code}</div>
+                      <div className="mt-1">
+                        <DetailsButton open={vm.isOpen} onClick={() => toggle(row.assignmentId)} />
+                      </div>
                     </td>
-                    <td className="table-td font-mono text-xs whitespace-nowrap">{row.kpi.code}</td>
                     <td className="table-td max-w-[280px]">
                       <div className="truncate" title={row.kpi.name}>{row.kpi.name}</div>
+                      <div className="mt-1">
+                        <CommentsButton
+                          count={commentCount(row, vm)}
+                          open={!!commentsOpen[row.assignmentId]}
+                          onClick={() => toggleComments(row.assignmentId)}
+                        />
+                      </div>
                       <ReviewNote row={row} />
                     </td>
                     <td className="table-td">{fmt(row.target)}</td>
@@ -1350,6 +1372,7 @@ function EmployeeCard({
                           </span>
                         )}
                         {vm.perf && <span className={`badge ${PERF_BADGE[vm.perf]}`}>{PERF_SHORT[vm.perf]}</span>}
+                        <WaitingOn row={row} compact />
                       </div>
                     </td>
                     <td className="table-td whitespace-nowrap">
@@ -1365,6 +1388,19 @@ function EmployeeCard({
                       />
                     </td>
                   </tr>
+                  {commentsOpen[row.assignmentId] && (
+                    <tr className="bg-slate-50/70 border-t border-slate-100">
+                      <td></td>
+                      <td colSpan={11} className="px-3 py-3">
+                        <CommentsPanel
+                          row={row}
+                          vm={vm}
+                          canEdit={rowEditable(row)}
+                          onComment={(v) => setComment(row.assignmentId, v)}
+                        />
+                      </td>
+                    </tr>
+                  )}
                   {vm.isOpen && (
                     <tr className="bg-slate-50/70 border-t border-slate-100">
                       <td></td>
@@ -1373,7 +1409,6 @@ function EmployeeCard({
                           row={row}
                           vm={vm}
                           canEdit={rowEditable(row)}
-                          onComment={(v) => setComment(row.assignmentId, v)}
                           onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
                         />
                       </td>
@@ -1594,13 +1629,11 @@ function RowDetails({
   row,
   vm,
   canEdit,
-  onComment,
   onRemove,
 }: {
   row: any;
   vm: any;
   canEdit: boolean;
-  onComment: (v: string) => void;
   onRemove: (attId: string) => void;
 }) {
   return (
@@ -1651,7 +1684,90 @@ function RowDetails({
             )}
           </div>
         ))}
-        <div className="font-semibold pt-1">Comment</div>
+      </div>
+    </div>
+  );
+}
+
+/** Number of notes on a KPI: the employee's own, a reviewer's adjustment reason, and the approval-trail comments. */
+function commentCount(row: any, vm: any): number {
+  const sub = row.submission;
+  const own = (vm.entry.comment || sub?.comment || '').trim() ? 1 : 0;
+  const adj = sub?.adjustmentReason?.trim() ? 1 : 0;
+  return own + adj + (sub?.discussion?.length ?? 0);
+}
+
+/** A clearly visible way into a KPI's definition, target, matrix and variance. */
+function DetailsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-expanded={open}
+      title="View KPI details: definition, calculation, matrix and variance indicator"
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+        open
+          ? 'bg-brand-600 border-brand-600 text-white'
+          : 'bg-brand-50 border-brand-100 text-brand-700 hover:bg-brand-100'
+      }`}
+    >
+      <span aria-hidden className="font-serif italic font-bold">i</span> View KPI Details
+    </button>
+  );
+}
+
+/** Its own button, so a conversation can be read without opening the details. */
+function CommentsButton({ count, open, onClick }: { count: number; open: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-expanded={open}
+      title={count > 0 ? `${count} comment${count === 1 ? '' : 's'} on this KPI` : 'Comments on this KPI'}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+        open
+          ? 'bg-slate-700 border-slate-700 text-white'
+          : count > 0
+            ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+            : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+      }`}
+    >
+      <span aria-hidden>💬</span> Comments{count > 0 ? ` (${count})` : ''}
+      {count > 0 && !open && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+    </button>
+  );
+}
+
+const ACTION_WORDS: Record<string, string> = {
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  RETURNED: 'Returned by Compliance',
+  VALUES_EDITED: 'Edited',
+  REVERTED: 'Sent back a stage',
+};
+
+/** The discussion on one KPI, oldest first, with the employee's own note on top. */
+function CommentsPanel({
+  row,
+  vm,
+  canEdit,
+  onComment,
+}: {
+  row: any;
+  vm: any;
+  canEdit: boolean;
+  onComment: (v: string) => void;
+}) {
+  const sub = row.submission;
+  const trail: any[] = sub?.discussion ?? [];
+  return (
+    <div className="text-xs text-slate-600 space-y-2 mt-3 md:mt-0">
+      <div className="font-semibold">Comments on {row.kpi.code}</div>
+      <div>
+        <div className="text-[11px] uppercase tracking-wide text-slate-400">
+          Employee note{sub?.submittedByName ? ` · ${sub.submittedByName}` : ''}
+        </div>
         {canEdit ? (
           <textarea
             className="input w-full !text-xs"
@@ -1660,9 +1776,40 @@ function RowDetails({
             onChange={(e) => onComment(e.target.value)}
           />
         ) : (
-          <div>{row.submission?.comment || '—'}</div>
+          <div className="whitespace-pre-wrap">{sub?.comment || '—'}</div>
         )}
       </div>
+      {sub?.adjustmentReason?.trim() && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-amber-800">
+          <b>Score adjusted{sub.adjustedByName ? ` by ${sub.adjustedByName}` : ''}:</b> {sub.adjustmentReason}
+        </div>
+      )}
+      {trail.length === 0 ? (
+        <div className="text-slate-400">No reviewer comments yet.</div>
+      ) : (
+        <ul className="space-y-1.5">
+          {trail.map((c, i) => (
+            <li key={i} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5">
+              <div className="text-[11px] text-slate-400">
+                <b className="text-slate-600">{c.byName ?? 'Someone'}</b> · {ACTION_WORDS[c.action] ?? c.action} ·{' '}
+                {new Date(c.at).toLocaleString()}
+              </div>
+              <div className="whitespace-pre-wrap">{c.text}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Where a KPI is stuck and who has to move it next. */
+function WaitingOn({ row, compact = false }: { row: any; compact?: boolean }) {
+  const who = row.submission?.waitingOn;
+  if (!who) return null;
+  return (
+    <div className={compact ? 'text-[10.5px] text-slate-500 leading-tight max-w-[170px]' : 'mt-1.5 text-[12px] text-slate-500'}>
+      Waiting on: <b className="text-slate-700">{who}</b>
     </div>
   );
 }

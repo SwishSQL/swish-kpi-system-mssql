@@ -236,7 +236,7 @@ export const GET = wrap(async (req: NextRequest) => {
   const [reviewEvents, adjusters] = await Promise.all([
     subIds.length
       ? db.approvalEvent.findMany({
-          where: { kpiSubmissionId: { in: subIds }, action: { in: ['REJECTED', 'RETURNED'] } },
+          where: { kpiSubmissionId: { in: subIds } },
           orderBy: { createdAt: 'desc' },
           include: { user: { select: { fullName: true } } },
         })
@@ -247,7 +247,35 @@ export const GET = wrap(async (req: NextRequest) => {
     }),
   ]);
   const latestReview = new Map<string, (typeof reviewEvents)[number]>();
-  for (const e of reviewEvents) if (e.kpiSubmissionId && !latestReview.has(e.kpiSubmissionId)) latestReview.set(e.kpiSubmissionId, e);
+  for (const e of reviewEvents) {
+    if (e.kpiSubmissionId && (e.action === 'REJECTED' || e.action === 'RETURNED') && !latestReview.has(e.kpiSubmissionId)) {
+      latestReview.set(e.kpiSubmissionId, e);
+    }
+  }
+  // The discussion on each KPI: every approval-trail entry that carries words,
+  // oldest first. Read from events that already exist - nothing new is stored.
+  const discussionBySub = new Map<string, { action: string; byName: string | null; text: string; at: Date }[]>();
+  for (const e of [...reviewEvents].reverse()) {
+    if (!e.kpiSubmissionId || !e.comment.trim()) continue;
+    const list = discussionBySub.get(e.kpiSubmissionId) ?? [];
+    list.push({ action: e.action, byName: e.user?.fullName ?? null, text: e.comment, at: e.createdAt });
+    discussionBySub.set(e.kpiSubmissionId, list);
+  }
+  // Names for "waiting on", looked up once for every manager on this page.
+  const managerEmployeeIds = new Set<string>();
+  for (const p of pageProfiles) {
+    if (p.directManagerEmployeeId) managerEmployeeIds.add(p.directManagerEmployeeId);
+    if (p.department?.departmentManagerEmployeeId) managerEmployeeIds.add(p.department.departmentManagerEmployeeId);
+  }
+  const managerNames = new Map(
+    (managerEmployeeIds.size
+      ? await db.employeeProfile.findMany({
+          where: { employeeId: { in: [...managerEmployeeIds] } },
+          select: { employeeId: true, fullName: true },
+        })
+      : []
+    ).map((m) => [m.employeeId, m.fullName])
+  );
   const adjusterName = new Map(adjusters.map((u) => [u.id, u.fullName]));
 
   // Read the reporting picture once: judging authority per row re-read every
@@ -285,6 +313,17 @@ export const GET = wrap(async (req: NextRequest) => {
     const viewingOwnAsStaff =
       ctx.profile?.id === pid && authority.levels.length === 0 && !authority.isAdmin;
     const scoresVisible = !viewingOwnAsStaff || approval?.stage === 'APPROVED';
+
+    const lineManagerName = profile.directManagerEmployeeId ? managerNames.get(profile.directManagerEmployeeId) ?? null : null;
+    const deptManagerName = deptManagerId && deptManagerId !== profile.employeeId ? managerNames.get(deptManagerId) ?? null : null;
+    /** Who has to act next on a KPI at this point - null when nobody does. */
+    const waitingOn = (status: string, stage: string): string | null => {
+      if (status === 'DRAFT' || stage === 'APPROVED') return null;
+      if (status === 'REJECTED') return `${profile.fullName} (to correct and resubmit)`;
+      if (stage === 'PENDING_LINE_MANAGER') return lineManagerName ? `${lineManagerName} (line manager)` : 'Line manager';
+      if (stage === 'PENDING_DEPARTMENT_MANAGER') return deptManagerName ? `${deptManagerName} (department manager)` : 'Department manager';
+      return 'Compliance';
+    };
 
     const rows = empAssignments.map((a) => {
       const sub = subByAssignment.get(a.id) ?? null;
@@ -339,6 +378,8 @@ export const GET = wrap(async (req: NextRequest) => {
               // row's actions are judged against its stage, not the month's.
               stage: sub.stage,
               stageLabel: STAGE_LABEL[sub.stage as Stage],
+              waitingOn: waitingOn(sub.submissionStatus, sub.stage),
+              discussion: discussionBySub.get(sub.id) ?? [],
               // A DRAFT is not in the chain yet - attaching a file creates one
               // with a zero actual and the default PENDING_LINE_MANAGER stage,
               // which made the row advertise an Approve button the approve
