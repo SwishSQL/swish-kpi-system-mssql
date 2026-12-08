@@ -288,9 +288,15 @@ export default function SubmissionsPage() {
           >
             ← All departments
           </button>
+          {deptTab !== '' && (
+            <span className="ml-3 text-[15px] font-semibold text-slate-800">
+              {tabs.find((t: any) => (t.id ?? '') === deptTab)?.name ?? ''}
+            </span>
+          )}
         </div>
       )}
-      {tabs.length > 1 && !showOverview && (
+      {/* Inside one department only its people show; the other departments are one click away on the cards. */}
+      {tabs.length > 1 && !showOverview && deptTab === '' && (
         <div className="dept-tabs mb-3">
           <div className="flex gap-1 overflow-x-auto pb-px -mb-px">
             <DeptTab
