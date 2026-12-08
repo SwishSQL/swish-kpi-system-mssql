@@ -83,6 +83,8 @@ export default function SubmissionsPage() {
   // request is in flight - otherwise the strip would empty out on every click.
   const [tabs, setTabs] = useState<any[]>([]);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  // "Show everyone" from the department overview: the full list across departments.
+  const [listAll, setListAll] = useState(false);
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   // Which month/filters/page the data on screen belongs to, so a refresh of
   // the same view can be told apart from a move to a different one.
@@ -203,6 +205,12 @@ export default function SubmissionsPage() {
       .map(([department, l]) => ({ department, list: l }));
   }, [data]);
 
+  // Anyone who oversees several departments lands on one card per department
+  // and opens the one they want; a search, a status filter, a notification link
+  // or "Show everyone" goes straight to the people instead.
+  const showOverview =
+    tabs.length > 1 && deptTab === '' && !listAll && !q && !statusFilter && !perfFilter && !focusId;
+
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -255,7 +263,34 @@ export default function SubmissionsPage() {
 
       {/* Department tabs — three hundred people in one list is unreadable, and
           almost everyone arrives wanting a single department. */}
-      {tabs.length > 1 && (
+      {showOverview && (
+        <DepartmentOverview
+          tabs={tabs}
+          onOpen={(id: string) => {
+            setListAll(false);
+            setDeptTab(id);
+          }}
+          onShowAll={() => setListAll(true)}
+        />
+      )}
+
+      {tabs.length > 1 && !showOverview && (
+        <div className="mb-2">
+          <button
+            className="text-[12px] text-brand-600 hover:underline"
+            onClick={() => {
+              setListAll(false);
+              setDeptTab('');
+              setStatusFilter('');
+              setPerfFilter('');
+              setFocusId(null);
+            }}
+          >
+            ← All departments
+          </button>
+        </div>
+      )}
+      {tabs.length > 1 && !showOverview && (
         <div className="dept-tabs mb-3">
           <div className="flex gap-1 overflow-x-auto pb-px -mb-px">
             <DeptTab
@@ -282,13 +317,13 @@ export default function SubmissionsPage() {
 
       {error && <div className="rounded-md bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 mb-3">{error}</div>}
       {loading && <div className="text-sm text-slate-400 py-10 text-center">Loading…</div>}
-      {!loading && data?.employees?.length === 0 && (
+      {!showOverview && !loading && data?.employees?.length === 0 && (
         <div className="card p-8 sm:p-10 text-center text-sm text-slate-400">
           No employees with KPIs due in this month match the current filters.
         </div>
       )}
 
-      {!loading && data?.employees?.length > 1 && (
+      {!showOverview && !loading && data?.employees?.length > 1 && (
         <div className="flex items-center gap-2 mb-2 text-xs text-slate-500">
           <span>
             {data.pagination && data.pagination.totalPages > 1
@@ -309,7 +344,7 @@ export default function SubmissionsPage() {
         </div>
       )}
 
-      <div className="space-y-2">
+      <div className={showOverview ? 'hidden' : 'space-y-2'}>
         {groupedEmployees.map(({ department, list }) => (
           <div key={department ?? '_'} className="space-y-2">
             {department !== null && (
@@ -336,7 +371,7 @@ export default function SubmissionsPage() {
 
       {/* The month can run to hundreds of people; sending them all at once was
           what made this screen slow, so it is served a page at a time. */}
-      {!loading && data?.pagination && data.pagination.totalEmployees > 0 && (
+      {!showOverview && !loading && data?.pagination && data.pagination.totalEmployees > 0 && (
         <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t border-slate-200 text-xs text-slate-500">
           <label className="flex items-center gap-1.5">
             <span className="hidden sm:inline">Per page</span>
@@ -377,6 +412,96 @@ export default function SubmissionsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * One card per department for the month: how many people, and where their KPIs
+ * stand. Opening a card is the same as picking that department's tab.
+ */
+function DepartmentOverview({
+  tabs,
+  onOpen,
+  onShowAll,
+}: {
+  tabs: any[];
+  onOpen: (id: string) => void;
+  onShowAll: () => void;
+}) {
+  const sum = (k: string) => tabs.reduce((s, t) => s + (t.kpis?.[k] ?? 0), 0);
+  const people = tabs.reduce((s, t) => s + t.employees, 0);
+  return (
+    <div className="mb-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
+        <span>
+          <b className="text-slate-700">{tabs.length}</b> departments · <b className="text-slate-700">{people}</b> people ·{' '}
+          <b className="text-slate-700">{sum('due')}</b> KPIs due
+        </span>
+        <span className="text-emerald-700">{sum('approved')} approved</span>
+        <span className="text-indigo-700">{sum('pendingApproval')} awaiting approval</span>
+        <span className="text-red-700">{sum('returned')} returned</span>
+        <span className="text-slate-500">{sum('pendingSubmission')} not submitted</span>
+        <div className="flex-1" />
+        <button className="text-brand-600 hover:underline" onClick={onShowAll}>
+          Show everyone
+        </button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {tabs.map((t) => (
+          <DepartmentCard key={t.id ?? '_none'} t={t} onOpen={() => onOpen(t.id ?? '')} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
+  const k = t.kpis ?? { due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0 };
+  const pct = (n: number) => (k.due === 0 ? 0 : (n / k.due) * 100);
+  const needsAttention = k.returned > 0;
+  const stats: [string, number, string][] = [
+    ['Submitted', k.submitted, 'text-slate-800'],
+    ['Not submitted', k.pendingSubmission, k.pendingSubmission > 0 ? 'text-amber-700' : 'text-slate-400'],
+    ['Awaiting approval', k.pendingApproval, k.pendingApproval > 0 ? 'text-indigo-700' : 'text-slate-400'],
+    ['Returned', k.returned, k.returned > 0 ? 'text-red-700' : 'text-slate-400'],
+    ['Approved', k.approved, k.approved > 0 ? 'text-emerald-700' : 'text-slate-400'],
+  ];
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={`text-left rounded-xl border bg-white p-4 shadow-sm transition hover:shadow-md hover:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500 ${
+        needsAttention ? 'border-red-200' : 'border-slate-200'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-semibold text-slate-800 truncate" title={t.name}>{t.name}</div>
+          <div className="text-[12px] text-slate-500">
+            {t.employees} employee{t.employees === 1 ? '' : 's'} · {k.due} KPI{k.due === 1 ? '' : 's'} due
+          </div>
+        </div>
+        <span className="text-slate-300 text-lg leading-none">›</span>
+      </div>
+
+      <div
+        className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-slate-100"
+        title={`${k.approved} approved · ${k.pendingApproval} awaiting approval · ${k.returned} returned · ${k.pendingSubmission} not submitted`}
+      >
+        <div className="bg-emerald-500" style={{ width: `${pct(k.approved)}%` }} />
+        <div className="bg-indigo-400" style={{ width: `${pct(k.pendingApproval)}%` }} />
+        <div className="bg-red-400" style={{ width: `${pct(k.returned)}%` }} />
+      </div>
+
+      <div className="mt-3 grid grid-cols-5 gap-1 text-center">
+        {stats.map(([label, n, cls]) => (
+          <div key={label}>
+            <div className={`text-base font-bold tabular-nums ${cls}`}>{n}</div>
+            <div className="text-[9.5px] leading-tight text-slate-400">{label}</div>
+          </div>
+        ))}
+      </div>
+    </button>
   );
 }
 

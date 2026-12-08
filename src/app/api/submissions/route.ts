@@ -151,7 +151,7 @@ export const GET = wrap(async (req: NextRequest) => {
         submissionStatus: { not: 'DRAFT' },
         employeeProfileId: { in: statusIds },
       },
-      select: { kpiAssignmentId: true },
+      select: { kpiAssignmentId: true, stage: true, submissionStatus: true },
     }),
   ]);
   const submittedAssignmentIds = new Set(statusSubs.map((s) => s.kpiAssignmentId));
@@ -162,6 +162,30 @@ export const GET = wrap(async (req: NextRequest) => {
     dueIdsByEmployee.set(a.employeeProfileId, list);
   }
   const deptOfProfile = new Map(statusProfiles.map((p) => [p.id, p.departmentId]));
+  // KPI-level picture per department for the cards: every KPI due this month
+  // lands in exactly one of not-yet-submitted / awaiting approval / returned /
+  // approved, so the four add up to what is due.
+  const dueSet = new Set(statusDue.map((a) => a.id));
+  const kpiTally = new Map<
+    string | null,
+    { due: number; submitted: number; pendingSubmission: number; pendingApproval: number; returned: number; approved: number }
+  >();
+  const subStateByAssignment = new Map(statusSubs.map((s) => [s.kpiAssignmentId, s]));
+  const profileDept = new Map(statusProfiles.map((p) => [p.id, p.departmentId]));
+  for (const a of statusDue) {
+    const key = profileDept.get(a.employeeProfileId) ?? null;
+    const t = kpiTally.get(key) ?? { due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0 };
+    t.due++;
+    const s = dueSet.has(a.id) ? subStateByAssignment.get(a.id) : undefined;
+    if (!s) t.pendingSubmission++;
+    else {
+      t.submitted++;
+      if (s.submissionStatus === 'REJECTED' || s.submissionStatus === 'REOPENED') t.returned++;
+      else if (s.stage === 'APPROVED') t.approved++;
+      else t.pendingApproval++;
+    }
+    kpiTally.set(key, t);
+  }
   const deptTally = new Map<string | null, { total: number; complete: number; started: number }>();
   for (const [pid, dueIds] of dueIdsByEmployee) {
     const key = deptOfProfile.get(pid) ?? null;
@@ -190,6 +214,9 @@ export const GET = wrap(async (req: NextRequest) => {
               : 'PARTIAL',
         submittedCount: t?.complete ?? 0,
         dueCount: t?.total ?? 0,
+        kpis: kpiTally.get(d.departmentId) ?? {
+          due: 0, submitted: 0, pendingSubmission: 0, pendingApproval: 0, returned: 0, approved: 0,
+        },
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
