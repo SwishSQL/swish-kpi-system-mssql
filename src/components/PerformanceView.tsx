@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './AppContext';
-import DashboardSwitch from './DashboardSwitch';
 import { api, defaultMonthKey, fmt } from '@/lib/clientApi';
 
 /* ------------------------------------------------------------------ types */
@@ -510,6 +509,79 @@ function RangeBar({
   );
 }
 
+/* ----------------------------------------------------------------- download */
+
+/**
+ * The report is built on the server from the same numbers as this screen, for
+ * the months picked above. People who only see themselves get one option;
+ * anyone looking after others chooses between one combined sheet and one sheet
+ * per department.
+ */
+function DownloadMenu({ from, to, grouped, disabled }: { from: string; to: string; grouped: boolean; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+
+  const href = (layout: string) => `/api/performance/export?from=${from}&to=${to}&layout=${layout}`;
+  const icon = (
+    <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 15v1a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1" />
+    </svg>
+  );
+  if (!grouped) {
+    return (
+      <a
+        className={`btn-primary !rounded-full !px-4 ${disabled ? 'pointer-events-none opacity-50' : ''}`}
+        href={href('all')}
+        aria-disabled={disabled}
+      >
+        {icon} Download report
+      </a>
+    );
+  }
+  const option = (layout: string, title: string, text: string) => (
+    <a
+      href={href(layout)}
+      onClick={() => setOpen(false)}
+      className="block rounded-xl px-3 py-2.5 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+      role="menuitem"
+    >
+      <span className="block text-[13.5px] font-medium text-slate-800">{title}</span>
+      <span className="block text-[11.5px] text-slate-500">{text}</span>
+    </a>
+  );
+  return (
+    <div className="relative" ref={box}>
+      <button
+        type="button"
+        className="btn-primary !rounded-full !px-4 disabled:opacity-50"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+      >
+        {icon} Download report
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 sm:left-auto sm:right-0 z-20 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-white p-1.5 shadow-lg ring-1 ring-slate-200">
+          {option('all', 'All together', 'One sheet with everyone in this view')}
+          {option('department', 'By department', 'A summary sheet, then one sheet per department')}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------- the screen */
 
 export default function PerformanceView() {
@@ -548,8 +620,7 @@ export default function PerformanceView() {
 
   const header = (
     <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-      <div className="space-y-3">
-        <DashboardSwitch />
+      <div>
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight text-slate-900 sm:text-[26px]">Performance</h1>
           <p className="mt-0.5 max-w-xl text-[13px] text-slate-500">
@@ -557,7 +628,10 @@ export default function PerformanceView() {
           </p>
         </div>
       </div>
-      <RangeBar from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+      <div className="flex flex-wrap items-end gap-3">
+        <RangeBar from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+        <DownloadMenu from={from} to={to} grouped={departments.length > 0 || !!data?.team} disabled={!data || loading} />
+      </div>
     </div>
   );
 

@@ -51,7 +51,7 @@ export default function Sidebar() {
   }
 
   const mainLink = (href: string, label: string, icon: React.ReactNode) => {
-    const active = pathname === href || (href === '/dashboard' && pathname.startsWith('/dashboard/'));
+    const active = pathname === href;
     return (
       <Link
         href={href}

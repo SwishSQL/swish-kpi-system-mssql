@@ -22,7 +22,6 @@ export default function Topbar() {
    */
   const TOPBAR_FILTERS: Record<string, { search: boolean; month: boolean; department: boolean }> = {
     '/': { search: true, month: true, department: true },
-    '/dashboard/overview': { search: false, month: true, department: true },
   };
   const shown = TOPBAR_FILTERS[pathname] ?? { search: false, month: false, department: false };
   const anyFilterShown = shown.search || shown.month || shown.department;
@@ -30,7 +29,6 @@ export default function Topbar() {
   const TITLES: Record<string, string> = {
     '/': 'KPI Submissions',
     '/dashboard': 'Dashboard',
-    '/dashboard/overview': 'Dashboard',
     '/admin': 'Administration',
   };
   const ADMIN_TITLES: Record<string, string> = {
