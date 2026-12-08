@@ -114,3 +114,31 @@ body {
 .table-td {
   @apply px-2 py-1.5 text-sm text-slate-700;
 }
+
+/* Performance dashboard. Each animation only names its starting point: the
+   element's own style carries the final value, so a tab that never plays the
+   animation (hidden, reduced motion) still shows the right numbers. */
+@keyframes gauge-in {
+  from { stroke-dasharray: 0 var(--gauge-c); }
+}
+@keyframes bar-in {
+  from { transform: scaleY(0); }
+}
+@keyframes fill-in {
+  from { transform: scaleX(0); }
+}
+.gauge-arc {
+  animation: gauge-in 1.3s cubic-bezier(0.22, 0.8, 0.2, 1);
+}
+.strip-bar {
+  transform-origin: bottom;
+  animation: bar-in 0.8s cubic-bezier(0.22, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 55ms + 250ms);
+}
+.strip-fill {
+  transform-origin: left;
+  animation: fill-in 0.9s cubic-bezier(0.22, 0.8, 0.2, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gauge-arc, .strip-bar, .strip-fill { animation: none; }
+}
