@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
+import { wrap, getCtx, ApiError } from '@/lib/api';
 import { validateManagerAssignment, buildChildrenMap, getDescendants } from '@/lib/hierarchy';
 import { logAudit } from '@/lib/audit';
 
@@ -9,7 +9,13 @@ export const dynamic = 'force-dynamic';
 
 export const GET = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'hierarchy.view');
+  // Full view, or - for a department head with nothing wider - their own
+  // departments only.
+  const fullView = ctx.perms.has('hierarchy.view');
+  const scoped = !fullView && ctx.managedDepartmentIds.length > 0;
+  if (!fullView && !scoped) throw new ApiError(403, 'You do not have permission to perform this action.');
+  const managed = new Set(ctx.managedDepartmentIds);
+  const fullManage = ctx.perms.has('hierarchy.manage');
 
   const [employees, departments] = await Promise.all([
     db.employeeProfile.findMany({
@@ -27,8 +33,15 @@ export const GET = wrap(async (req: NextRequest) => {
   );
   const byEmployeeId = new Map(employees.map((e) => [e.employeeId, e]));
 
+  // A department head can re-point people inside their department, but not
+  // their own line, nor that of any department head (an administrator's call).
+  const headIds = new Set(departments.map((d) => d.departmentManagerEmployeeId).filter((x): x is string => !!x));
+  const visible = scoped ? employees.filter((e) => e.departmentId && managed.has(e.departmentId)) : employees;
+
   return NextResponse.json({
-    employees: employees.map((e) => ({
+    scope: scoped ? 'DEPARTMENT' : 'ALL',
+    managedDepartmentIds: scoped ? ctx.managedDepartmentIds : null,
+    employees: visible.map((e) => ({
       id: e.id,
       employeeId: e.employeeId,
       fullName: e.fullName,
@@ -45,19 +58,22 @@ export const GET = wrap(async (req: NextRequest) => {
         ? byEmployeeId.get(e.directManagerEmployeeId)?.departmentId !== e.departmentId
         : false,
       isActive: e.isActive,
+      canEdit:
+        fullManage ||
+        (scoped && !headIds.has(e.employeeId) && e.employeeId !== ctx.profile?.employeeId),
       systemRole: e.user?.systemRole ?? null,
       directReports: (childrenMap.get(e.employeeId) ?? []).length,
       totalReports: getDescendants(e.employeeId, childrenMap).size,
     })),
     warnings: {
-      employeesWithoutManager: employees
+      employeesWithoutManager: visible
         .filter((e) => e.isActive && !e.directManagerEmployeeId)
         .map((e) => ({ employeeId: e.employeeId, fullName: e.fullName })),
       departmentsWithoutManager: departments
-        .filter((d) => !d.departmentManagerEmployeeId)
+        .filter((d) => !d.departmentManagerEmployeeId && (!scoped || managed.has(d.id)))
         .map((d) => ({ id: d.id, name: d.name })),
     },
-    canManage: ctx.perms.has('hierarchy.manage'),
+    canManage: fullManage || scoped,
   });
 });
 
@@ -82,7 +98,9 @@ const actionSchema = z.discriminatedUnion('action', [
 
 export const POST = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'hierarchy.manage');
+  const fullManage = ctx.perms.has('hierarchy.manage');
+  const deptHead = !fullManage && ctx.managedDepartmentIds.length > 0;
+  if (!fullManage && !deptHead) throw new ApiError(403, 'You do not have permission to perform this action.');
   const body = actionSchema.parse(await req.json());
 
   const employee = await db.employeeProfile.findUnique({
@@ -91,11 +109,33 @@ export const POST = wrap(async (req: NextRequest) => {
   });
   if (!employee) throw new ApiError(404, 'Employee not found.');
 
+  // A department head's reach: reporting lines inside their own department,
+  // nothing else. Moving people between departments and switching accounts
+  // off stay with an administrator.
+  if (deptHead) {
+    if (body.action !== 'set_manager') {
+      throw new ApiError(403, 'Only an administrator can move people between departments or deactivate them.');
+    }
+    if (!employee.departmentId || !ctx.managedDepartmentIds.includes(employee.departmentId)) {
+      throw new ApiError(403, 'You can only change reporting lines for someone in a department you manage.');
+    }
+    if (employee.employeeId === ctx.profile?.employeeId) {
+      throw new ApiError(403, 'You cannot change your own reporting line.');
+    }
+    const heads = await db.department.count({ where: { departmentManagerEmployeeId: employee.employeeId } });
+    if (heads > 0) {
+      throw new ApiError(403, "A department head's reporting line can only be changed by an administrator.");
+    }
+  }
+
   if (body.action === 'set_manager') {
     let manager = null;
     if (body.managerEmployeeId) {
       manager = await db.employeeProfile.findUnique({ where: { employeeId: body.managerEmployeeId } });
       if (!manager || !manager.isActive) throw new ApiError(400, 'Manager employee not found or inactive.');
+      if (deptHead && manager.departmentId !== employee.departmentId) {
+        throw new ApiError(403, 'You can only choose a manager from the same department.');
+      }
     }
 
     const all = await db.employeeProfile.findMany({

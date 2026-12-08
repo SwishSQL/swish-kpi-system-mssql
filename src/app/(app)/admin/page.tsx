@@ -20,7 +20,7 @@ export default function AdminPage() {
       [
         { key: 'users', show: can('users.view'), el: <UsersTab /> },
         { key: 'departments', show: can('departments.view'), el: <DepartmentsTab /> },
-        { key: 'hierarchy', show: can('hierarchy.view'), el: <HierarchyTab /> },
+        { key: 'hierarchy', show: can('hierarchy.view') || can('hierarchy.view_department'), el: <HierarchyTab /> },
         { key: 'kpis', show: can('kpi_library.view'), el: <KpisTab /> },
         { key: 'assignments', show: can('kpi_assignments.view'), el: <AssignmentsTab /> },
         { key: 'periods', show: can('periods.manage'), el: <PeriodsTab /> },

@@ -99,6 +99,9 @@ export async function getCtx(
       // manage / kpi_assignments.manage keeps the wider access those give.
       perms.add('kpi_library.view');
       perms.add('kpi_assignments.view');
+      // Shows the Hierarchy screen, limited to their own departments by the
+      // hierarchy route - this is a UI hint, not a grant of hierarchy.manage.
+      perms.add('hierarchy.view_department');
     }
   }
 

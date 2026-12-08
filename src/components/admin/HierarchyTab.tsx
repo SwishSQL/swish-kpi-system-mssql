@@ -18,13 +18,25 @@ interface Emp {
   directReports: number;
   totalReports: number;
   crossDepartmentOverride: boolean;
+  canEdit?: boolean;
 }
 
 export default function HierarchyTab() {
   const { departments } = useApp();
   const isMobile = useIsMobile();
   const indent = isMobile ? 12 : 22;
-  const [data, setData] = useState<{ employees: Emp[]; warnings: any; canManage: boolean } | null>(null);
+  const [data, setData] = useState<{
+    employees: Emp[];
+    warnings: any;
+    canManage: boolean;
+    scope?: 'ALL' | 'DEPARTMENT';
+    managedDepartmentIds?: string[] | null;
+  } | null>(null);
+  // A department head edits reporting lines inside their department only.
+  const deptScope = data?.scope === 'DEPARTMENT';
+  const shownDepartments = deptScope
+    ? departments.filter((d: any) => data?.managedDepartmentIds?.includes(d.id))
+    : departments;
   const [msg, setMsg] = useState('');
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
@@ -132,7 +144,7 @@ export default function HierarchyTab() {
             </span>
           )}
           {e.crossDepartmentOverride && <span className="badge bg-amber-100 text-amber-700">cross-dept</span>}
-          {data?.canManage && (
+          {data?.canManage && e.canEdit !== false && (
             <button className="text-xs text-brand-600 hover:underline ml-auto" onClick={() => setEditing(e)}>
               edit
             </button>
@@ -153,7 +165,7 @@ export default function HierarchyTab() {
         <input className="input w-full sm:w-56" placeholder="Search by name or Employee ID…" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select className="input !text-[13px]" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
           <option value="">All departments</option>
-          {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          {shownDepartments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
         <select className="input !text-[13px]" value={issueFilter} onChange={(e) => setIssueFilter(e.target.value)}>
           <option value="">Everyone</option>
@@ -219,29 +231,43 @@ export default function HierarchyTab() {
                 ))}
             </select>
 
-            <label className="label">Department</label>
-            <select
-              className="input w-full mb-4"
-              value={editing.departmentId ?? ''}
-              onChange={(e) => moveDept(editing.employeeId, e.target.value)}
-            >
-              <option value="">— None —</option>
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>{d.name}</option>
-              ))}
-            </select>
+            {deptScope ? (
+              <p className="text-[11px] text-slate-400 mb-4">
+                You can change who {editing.fullName} reports to within your department. Moving someone to another
+                department or deactivating them is done by an administrator. Approvals follow the new line from the
+                next submission; past approvals stay as they were.
+              </p>
+            ) : (
+              <>
+                <label className="label">Department</label>
+                <select
+                  className="input w-full mb-4"
+                  value={editing.departmentId ?? ''}
+                  onChange={(e) => moveDept(editing.employeeId, e.target.value)}
+                >
+                  <option value="">— None —</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </>
+            )}
 
             <div className="flex justify-between">
-              <button
-                className="btn-danger btn-xs"
-                onClick={async () => {
-                  await api('/api/hierarchy', { body: { action: 'set_active', employeeId: editing.employeeId, isActive: false } });
-                  setEditing(null);
-                  load();
-                }}
-              >
-                Deactivate employee
-              </button>
+              {deptScope ? (
+                <span />
+              ) : (
+                <button
+                  className="btn-danger btn-xs"
+                  onClick={async () => {
+                    await api('/api/hierarchy', { body: { action: 'set_active', employeeId: editing.employeeId, isActive: false } });
+                    setEditing(null);
+                    load();
+                  }}
+                >
+                  Deactivate employee
+                </button>
+              )}
               <button className="btn-secondary" onClick={() => setEditing(null)}>Close</button>
             </div>
           </div>

@@ -36,7 +36,7 @@ export default function Sidebar() {
   const adminItems = [
     { key: 'users', label: 'Users', icon: I.users, show: can('users.view') },
     { key: 'departments', label: 'Departments', icon: I.departments, show: can('departments.view') },
-    { key: 'hierarchy', label: 'Hierarchy', icon: I.hierarchy, show: can('hierarchy.view') },
+    { key: 'hierarchy', label: 'Hierarchy', icon: I.hierarchy, show: can('hierarchy.view') || can('hierarchy.view_department') },
     { key: 'kpis', label: 'KPI Library', icon: I.kpis, show: can('kpi_library.view') },
     { key: 'assignments', label: 'Assignments', icon: I.assignments, show: can('kpi_assignments.view') },
     { key: 'periods', label: 'Periods', icon: I.periods, show: can('periods.manage') },
