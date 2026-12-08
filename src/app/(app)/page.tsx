@@ -2286,10 +2286,14 @@ function KpiRow({
         </div>
 
         {/* The numbers */}
-        <dl className="flex shrink-0 items-center gap-4 text-center">
-          <div title={`Threshold ${fmt(row.threshold)}`}>
+        <dl className="flex shrink-0 items-center gap-3.5 text-center">
+          <div>
             <dt className="text-[11.5px] text-slate-500">Target</dt>
             <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">{fmt(row.target)}</dd>
+          </div>
+          <div>
+            <dt className="text-[11.5px] text-slate-500">Threshold</dt>
+            <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">{fmt(row.threshold)}</dd>
           </div>
           <div>
             <dt className="text-[11.5px] text-slate-500">Actual</dt>
