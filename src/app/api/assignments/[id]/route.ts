@@ -6,6 +6,7 @@ import { logAudit } from '@/lib/audit';
 import { round2 } from '@/lib/scoring';
 import { rescoreOpenSubmissions, defaultEffectiveTo } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
+import { assertWeightWithinLimit } from '@/lib/weights';
 
 export const dynamic = 'force-dynamic';
 
@@ -125,6 +126,18 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   }
   if (effectiveTo === undefined && body.isActive === true && !assignment.isActive) {
     effectiveTo = null;
+  }
+
+  // Raising a weight, reopening an assignment or stretching its end date can
+  // push the employee past 100% in some month; lowering or ending never does.
+  if (body.weight !== undefined || body.isActive !== undefined || effectiveTo !== undefined) {
+    await assertWeightWithinLimit(assignment.employeeProfileId, assignment.year, `This change to ${assignment.kpi.kpiCode}`, {
+      id: assignment.id,
+      weight: body.weight ?? assignment.weight,
+      effectiveFrom: assignment.effectiveFrom,
+      effectiveTo: effectiveTo === undefined ? assignment.effectiveTo : effectiveTo,
+      isActive: body.isActive ?? assignment.isActive,
+    });
   }
 
   const newTarget = body.target ?? assignment.target;

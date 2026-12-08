@@ -5,6 +5,7 @@ import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { round2 } from '@/lib/scoring';
 import { defaultEffectiveFrom } from '@/lib/submissions';
+import { assertWeightWithinLimit } from '@/lib/weights';
 
 export const dynamic = 'force-dynamic';
 
@@ -189,6 +190,14 @@ export const POST = wrap(async (req: NextRequest) => {
       `An ${body.year} assignment of ${kpi.kpiCode} for this employee already covers some of those months. Edit it instead of creating a duplicate.`
     );
   }
+
+  // One person's weights may not add up to more than 100% in any month.
+  await assertWeightWithinLimit(employee.id, body.year, `Assigning ${kpi.kpiCode}`, {
+    weight: body.weight,
+    effectiveFrom: newFrom,
+    effectiveTo: newTo,
+    isActive: true,
+  });
 
   const assignment = await db.kpiAssignment.create({
     data: {
