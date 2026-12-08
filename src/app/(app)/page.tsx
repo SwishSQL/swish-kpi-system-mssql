@@ -118,7 +118,14 @@ export default function SubmissionsPage() {
     });
   }, []);
 
+  const loadSeq = useRef(0);
   const load = useCallback(() => {
+    // Only the newest request may paint the screen. The month can change while
+    // an older request is still in flight (opening on last month, then a link's
+    // ?month=, or flipping months quickly), and whichever answered last used to
+    // win - leaving one month's KPIs under another month's heading, where a
+    // Submit would have filed them against the wrong month.
+    const seq = ++loadSeq.current;
     // Approving, submitting or clearing re-runs this with the filters
     // unchanged. Only a genuinely different view may blank the screen and
     // re-decide which cards are open: doing it on every refresh collapsed
@@ -136,6 +143,7 @@ export default function SubmissionsPage() {
     if (perfFilter) params.set('performanceStatus', perfFilter);
     api(`/api/submissions?${params}`)
       .then((res) => {
+        if (seq !== loadSeq.current) return;
         setData(res);
         setError('');
         if (res.departmentTabs) setTabs(res.departmentTabs);
@@ -146,9 +154,11 @@ export default function SubmissionsPage() {
           focusHandled.current = false;
         }
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => {
+        if (seq === loadSeq.current) setError(e.message);
+      })
       .finally(() => {
-        if (!sameView) setLoading(false);
+        if (!sameView && seq === loadSeq.current) setLoading(false);
       });
   }, [month, q, deptTab, statusFilter, perfFilter, page, pageSize]);
 
@@ -560,6 +570,19 @@ function EmployeeCard({
       row.submission.submissionStatus === 'DRAFT' ||
       !!row.submission.canEdit ||
       emp.canMarkVacation);
+  // The employee's own card is a to-do list, not a review table: one card per
+  // KPI, what is still missing spelled out, Submit always in reach. Reviewers
+  // and admins keep the dense table they work in.
+  const simple = me?.profile?.id === emp.profile.id && !emp.canApproveAs && !emp.canMoveMonth;
+  const editableRows = emp.rows.filter((r: any) => rowEditable(r));
+  const needResult = editableRows.filter((r: any) => {
+    const v = entries[r.assignmentId]?.actual;
+    return v === undefined || v === '';
+  });
+  const needEvidence = editableRows.filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
+  const returnedRows = emp.rows.filter(
+    (r: any) => r.submission?.submissionStatus === 'REJECTED'
+  );
   const selectedRows = emp.rows.filter(
     (r: any) => selected[r.assignmentId] && r.submission && (r.submission.canApproveAs || r.submission.canReject)
   );
@@ -1041,7 +1064,7 @@ function EmployeeCard({
   return (
     <div
       id={`emp-${emp.profile.id}`}
-      className={`card overflow-hidden scroll-mt-4 ${
+      className={`card ${simple ? '' : 'overflow-hidden'} scroll-mt-4 ${
         highlighted ? 'ring-2 ring-brand-500 ring-offset-1' : ''
       }`}
     >
@@ -1094,7 +1117,7 @@ function EmployeeCard({
         {open && (
           <div className="px-3 pb-2.5 -mt-1">
             <div className="hidden sm:flex items-center gap-2">
-              {submitButton}
+              {!simple && submitButton}
               {approveButton}
               {clearAllButton}
               {moveMonthButton}
@@ -1155,8 +1178,134 @@ function EmployeeCard({
         </div>
       )}
 
+      {simple && (
+        <>
+          <NextStep
+            total={emp.rows.length}
+            needResult={needResult.length}
+            needEvidence={needEvidence.length}
+            returned={returnedRows.length}
+            rows={emp.rows}
+            hasExisting={!!emp.hasExisting}
+          />
+          <div className="grid md:grid-cols-2 gap-3 p-3">
+            {emp.rows.map((row: any) => {
+              const vm = viewModel(row);
+              const st = friendlyStatus(row);
+              const editable = rowEditable(row);
+              return (
+                <div key={row.assignmentId} className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col gap-3">
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-slate-400">{row.kpi.code}</span>
+                        <DetailsButton open={vm.isOpen} onClick={() => toggle(row.assignmentId)} />
+                      </div>
+                      <div className="text-[15px] font-semibold text-slate-800 leading-snug mt-1">{row.kpi.name}</div>
+                      <div className="text-[12px] text-slate-500 mt-0.5">
+                        Target <b className="text-slate-700">{fmt(row.target)}</b> · Weight{' '}
+                        <b className="text-slate-700">{fmt(row.weight)}%</b> ·{' '}
+                        {row.kpi.varianceIndicator === 'U' ? '↑ higher is better' : '↓ lower is better'}
+                      </div>
+                    </div>
+                    <span className={`badge shrink-0 ${st.cls}`}>{st.label}</span>
+                  </div>
+
+                  <ReviewNote row={row} />
+
+                  <div>
+                    <div className="text-[10.5px] uppercase tracking-wide text-slate-400 mb-1">Your result</div>
+                    <div className="flex items-center gap-3">
+                      {editable ? (
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          className="input !py-2.5 !text-lg font-semibold w-full max-w-[220px]"
+                          placeholder="Enter result"
+                          value={vm.entry.actual}
+                          onChange={(e) => setActual(row.assignmentId, e.target.value)}
+                        />
+                      ) : (
+                        <div className="text-2xl font-bold text-slate-800">
+                          {vm.saved ? fmt(row.submission.actualResult) : '—'}
+                        </div>
+                      )}
+                      {vm.score !== null && vm.score !== undefined && (
+                        <div className="text-[12px] text-slate-500">
+                          Score <b className="text-slate-800 text-sm">{fmt(vm.score)}%</b>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[10.5px] uppercase tracking-wide text-slate-400 mb-1">Evidence</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AttachButton
+                        canEdit={editable}
+                        attachments={vm.atts}
+                        onUpload={(files) => uploadFiles(row.assignmentId, files)}
+                        uploading={!!uploading[row.assignmentId]}
+                      />
+                      <ClearButton
+                        show={editable}
+                        hasResult={!!row.submission}
+                        busy={!!clearing[row.assignmentId]}
+                        onClear={() => clearRow(row)}
+                      />
+                    </div>
+                    {vm.atts.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px]">
+                        {vm.atts.map((a: any) => (
+                          <a
+                            key={a.id}
+                            className="text-brand-600 hover:underline truncate max-w-[200px]"
+                            href={`/api/attachments/${a.id}?mode=view`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            📎 {a.originalFileName}
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CommentsButton
+                      count={commentCount(row, vm)}
+                      open={!!commentsOpen[row.assignmentId]}
+                      onClick={() => toggleComments(row.assignmentId)}
+                    />
+                  </div>
+                  <WaitingOn row={row} />
+
+                  {commentsOpen[row.assignmentId] && (
+                    <CommentsPanel
+                      row={row}
+                      vm={vm}
+                      canEdit={editable}
+                      onComment={(v) => setComment(row.assignmentId, v)}
+                    />
+                  )}
+                  {vm.isOpen && (
+                    <RowDetails
+                      row={row}
+                      vm={vm}
+                      canEdit={editable}
+                      onRemove={(attId) => removeAttachment(row.assignmentId, attId)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       {/* Mobile: one card per KPI */}
-      <div className="lg:hidden divide-y divide-slate-100">
+      <div className={simple ? 'hidden' : 'lg:hidden divide-y divide-slate-100'}>
         {emp.rows.map((row: any) => {
           const vm = viewModel(row);
           return (
@@ -1277,7 +1426,7 @@ function EmployeeCard({
       </div>
 
       {/* Desktop: compact table */}
-      <div className="hidden lg:block table-scroll">
+      <div className={simple ? 'hidden' : 'hidden lg:block table-scroll'}>
         <table className="w-full min-w-[1000px]">
           <thead className="bg-slate-50/60">
             <tr>
@@ -1419,8 +1568,30 @@ function EmployeeCard({
         </table>
       </div>
 
+      {simple && emp.canSubmit && (
+        <div className="sticky bottom-0 z-20 border-t border-slate-200 bg-white/95 backdrop-blur px-3 py-2.5 flex flex-wrap items-center gap-3 rounded-b-lg">
+          <div className="text-[12.5px] text-slate-600 flex-1 min-w-[180px]">
+            {needResult.length === 0 && needEvidence.length === 0 ? (
+              <span className="text-emerald-700 font-medium">
+                Everything is filled in{emp.hasExisting ? ' - press Update to save your changes.' : ' - ready to submit.'}
+              </span>
+            ) : (
+              <>
+                {needResult.length > 0 && (
+                  <div>Enter a result for <b>{needResult.map((r: any) => r.kpi.code).join(', ')}</b></div>
+                )}
+                {needEvidence.length > 0 && (
+                  <div>Attach evidence to <b>{needEvidence.map((r: any) => r.kpi.code).join(', ')}</b></div>
+                )}
+              </>
+            )}
+          </div>
+          {submitButton}
+        </div>
+      )}
+
       {/* Mobile action bar */}
-      {(emp.canSubmit || emp.canApproveAs || emp.canMarkVacation || isAdmin) && (
+      {!simple && (emp.canSubmit || emp.canApproveAs || emp.canMarkVacation || isAdmin) && (
         <div className="sm:hidden p-3 border-t border-slate-200 bg-slate-50 space-y-2">
           {submitButton}
           {approveButton}
@@ -1682,6 +1853,83 @@ function RowDetails({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The five statuses an employee actually thinks in, folded out of the
+ * submission status and the approval stage.
+ */
+function friendlyStatus(row: any): { label: string; cls: string } {
+  const sub = row.submission;
+  if (!sub || sub.submissionStatus === 'DRAFT') return { label: 'Draft', cls: 'bg-slate-100 text-slate-600' };
+  if (sub.submissionStatus === 'REJECTED' || sub.submissionStatus === 'REOPENED') {
+    return { label: 'Returned for revision', cls: 'bg-red-100 text-red-700' };
+  }
+  if (sub.stage === 'APPROVED') return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' };
+  if (sub.stage === 'PENDING_LINE_MANAGER') return { label: 'Submitted', cls: 'bg-brand-100 text-brand-700' };
+  return { label: 'Pending approval', cls: 'bg-indigo-100 text-indigo-700' };
+}
+
+/** One line at the top of the employee's own card: what to do next, or who has it. */
+function NextStep({
+  total,
+  needResult,
+  needEvidence,
+  returned,
+  rows,
+  hasExisting,
+}: {
+  total: number;
+  needResult: number;
+  needEvidence: number;
+  returned: number;
+  rows: any[];
+  hasExisting: boolean;
+}) {
+  const done = total - Math.max(needResult, needEvidence);
+  const pct = total === 0 ? 0 : Math.round((done / total) * 100);
+  const approved = rows.filter((r) => r.submission?.stage === 'APPROVED').length;
+  const waiting = rows.find((r) => r.submission?.waitingOn && r.submission.stage !== 'APPROVED')?.submission.waitingOn;
+
+  let tone = 'bg-slate-50 text-slate-700 border-slate-200';
+  let text: React.ReactNode;
+  if (returned > 0) {
+    tone = 'bg-red-50 text-red-800 border-red-200';
+    text = (
+      <>
+        <b>{returned} KPI{returned === 1 ? ' was' : 's were'} returned for revision.</b> Read the note on the card, fix it and
+        press Update.
+      </>
+    );
+  } else if (approved === total && total > 0) {
+    tone = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    text = <b>All {total} KPIs are approved. Nothing more to do this month.</b>;
+  } else if (needResult === 0 && needEvidence === 0 && hasExisting) {
+    tone = 'bg-brand-50 text-brand-700 border-brand-100';
+    text = (
+      <>
+        <b>Submitted.</b> {waiting ? <>Waiting on <b>{waiting}</b>.</> : 'With the approvers.'}
+        {rows.some((r) => r.submission?.canEdit) && ' You can still change your results until the line manager approves.'}
+      </>
+    );
+  } else {
+    text = (
+      <>
+        <b>{total} KPI{total === 1 ? '' : 's'} to submit.</b> Enter each result, attach evidence, then press Submit.
+        {' '}{done} of {total} ready.
+      </>
+    );
+  }
+  return (
+    <div className={`mx-3 mt-3 rounded-lg border px-3 py-2 text-[13px] ${tone}`}>
+      <div>{text}</div>
+      {!(approved === total && total > 0) && returned === 0 && !(needResult === 0 && needEvidence === 0 && hasExisting) && (
+        <div className="mt-1.5 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+          <div className="h-full bg-brand-600 transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      )}
     </div>
   );
 }
