@@ -41,26 +41,29 @@ export interface ScoreInput {
 }
 
 /**
- * A Percentage-matrix KPI's actual value already IS a percentage of
- * completion or quality, so the score is read off it directly rather than
- * divided by a target - 92% accuracy scores 92, not "92 vs a 95 target".
- * D-type (lower is better) is inverted so the direction still means what it
- * says: an Abandoned Call Rate of 2% (excellent) scores 98, not 2 - a KPI
- * marked "lower is better" must not reward a lower score for better results.
+ * Achievement score (%) - the same two formulas for every matrix. The matrix
+ * (unit, percentage, time, KWD...) says how the KPI is measured; it never
+ * changes how it is scored, and the result is always a percentage of target.
  *
- * Unit/Time KPIs keep the ratio this system has always used:
- *   U (higher is better): Score = Actual / Target * 100
- *   D (lower is better):  Score = Target / Actual * 100
- *   D with Actual = 0: scores 100 (nothing recorded against a lower-is-better
- *   measure reads as a perfect result).
- * Scores are clamped to [0, 100].
+ *   U (higher is better): Achievement = Actual / Target x 100
+ *   D (lower is better):  Achievement = Target / Actual x 100
+ *
+ * Better than target gives MORE than 100 (1,200 orders against 1,000 = 120%,
+ * a 2% complaint rate against 3% = 150%). There is deliberately no upper cap.
+ *
+ * Zero cases:
+ *   D with Actual = 0: 100 (nothing recorded against a lower-is-better
+ *     measure is a perfect result, and Target / 0 is undefined). This covers
+ *     Actual = 0 and Target = 0 together.
+ *   D with Target = 0 and Actual above 0: 0.
+ *   U with Target = 0: 100 for any non-negative Actual.
+ *   U with Actual = 0 and Target above 0: 0.
+ * A negative or non-numeric result scores 0.
  */
 export function computeScore(input: ScoreInput): number {
   let score: number;
 
-  if (input.matrixType === 'PERCENTAGE') {
-    score = input.variance === 'U' ? input.actual : 100 - input.actual;
-  } else if (input.variance === 'U') {
+  if (input.variance === 'U') {
     if (input.target === 0) {
       score = input.actual >= 0 ? 100 : 0;
     } else {
@@ -77,7 +80,6 @@ export function computeScore(input: ScoreInput): number {
   }
 
   if (!Number.isFinite(score) || score < 0) score = 0;
-  if (score > 100) score = 100;
   return round2(score);
 }
 

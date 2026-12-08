@@ -29,8 +29,8 @@ describe('U scoring (higher is better), Unit/Time matrix', () => {
   it('Actual/Target*100', () => {
     expect(computeScore({ variance: 'U', actual: 79, target: 90 })).toBe(87.78);
   });
-  it('caps at 100', () => {
-    expect(computeScore({ variance: 'U', actual: 120, target: 100 })).toBe(100);
+  it('is not capped: better than target scores above 100', () => {
+    expect(computeScore({ variance: 'U', actual: 120, target: 100 })).toBe(120);
   });
   it('never goes below 0', () => {
     expect(computeScore({ variance: 'U', actual: -5, target: 100 })).toBe(0);
@@ -49,28 +49,43 @@ describe('D scoring (lower is better), Unit/Time matrix', () => {
     expect(computeScore({ variance: 'D', actual: 0, target: 4 })).toBe(100);
     expect(computeScore({ variance: 'D', actual: 0, target: 4, matrixType: 'TIME' })).toBe(100);
   });
-  it('caps overshoot at 100', () => {
-    expect(computeScore({ variance: 'D', actual: 1, target: 4 })).toBe(100);
+  it('is not capped: lower than target scores above 100', () => {
+    expect(computeScore({ variance: 'D', actual: 1, target: 4 })).toBe(400);
   });
 });
 
-// A department head can propose a KPI as Percentage-matrix; the actual value
-// IS the score rather than a ratio against target.
-describe('Percentage-matrix scoring', () => {
-  it('U: the actual value is the score directly, target is not involved', () => {
-    expect(computeScore({ variance: 'U', actual: 92, target: 95, matrixType: 'PERCENTAGE' })).toBe(92);
-    // Even a wildly different target changes nothing - this is the point.
-    expect(computeScore({ variance: 'U', actual: 92, target: 10, matrixType: 'PERCENTAGE' })).toBe(92);
+// The matrix says how a KPI is measured, never how it is scored: the paper's
+// section 6.4 table, row by row, plus the zero rules.
+describe('section 6.4 examples (matrix does not change the formula)', () => {
+  const cases: [string, 'U' | 'D', 'UNIT' | 'TIME' | 'PERCENTAGE', number, number, number][] = [
+    ['Number of Orders', 'U', 'UNIT', 1000, 1200, 120],
+    ['Customer Complaint Rate', 'D', 'PERCENTAGE', 3, 2, 150],
+    ['Number of Complaints', 'D', 'UNIT', 100, 80, 125],
+    ['Sales Revenue', 'U', 'UNIT', 10000, 9000, 90],
+    ['Delivery Time', 'D', 'TIME', 30, 25, 120],
+    ['Production Output', 'U', 'UNIT', 500, 450, 90],
+  ];
+  for (const [name, variance, matrixType, target, actual, expected] of cases) {
+    it(name + ' -> ' + expected + '%', () => {
+      expect(computeScore({ variance, actual, target, matrixType })).toBe(expected);
+    });
+  }
+  it('a Percentage KPI is scored against its target like any other', () => {
+    expect(computeScore({ variance: 'U', actual: 92, target: 95, matrixType: 'PERCENTAGE' })).toBe(96.84);
   });
-  it('D: inverted, so a lower (better) rate scores higher', () => {
-    // Abandoned Call Rate 2% (excellent) -> 98; 40% (bad) -> 60.
-    expect(computeScore({ variance: 'D', actual: 2, target: 5, matrixType: 'PERCENTAGE' })).toBe(98);
-    expect(computeScore({ variance: 'D', actual: 40, target: 5, matrixType: 'PERCENTAGE' })).toBe(60);
+});
+
+describe('zero values', () => {
+  it('D: Actual 0 scores 100, with a target or without one', () => {
+    expect(computeScore({ variance: 'D', actual: 0, target: 4 })).toBe(100);
+    expect(computeScore({ variance: 'D', actual: 0, target: 0 })).toBe(100);
   });
-  it('clamps to [0, 100] even on an out-of-range actual', () => {
-    expect(computeScore({ variance: 'U', actual: 130, target: 95, matrixType: 'PERCENTAGE' })).toBe(100);
-    expect(computeScore({ variance: 'D', actual: -5, target: 5, matrixType: 'PERCENTAGE' })).toBe(100);
-    expect(computeScore({ variance: 'D', actual: 130, target: 5, matrixType: 'PERCENTAGE' })).toBe(0);
+  it('D: Target 0 with something recorded scores 0', () => {
+    expect(computeScore({ variance: 'D', actual: 3, target: 0 })).toBe(0);
+  });
+  it('U: Actual 0 against a target scores 0; Target 0 scores 100', () => {
+    expect(computeScore({ variance: 'U', actual: 0, target: 50 })).toBe(0);
+    expect(computeScore({ variance: 'U', actual: 5, target: 0 })).toBe(100);
   });
 });
 

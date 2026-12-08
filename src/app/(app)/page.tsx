@@ -52,15 +52,13 @@ function previewScore(row: any, actualStr: string): { score: number; perf: strin
   const actual = Number(actualStr);
   if (actualStr === '' || !Number.isFinite(actual)) return null;
   let score: number;
-  if (row.kpi.matrixType === 'PERCENTAGE') {
-    score = row.kpi.varianceIndicator === 'U' ? actual : 100 - actual;
-  } else if (row.kpi.varianceIndicator === 'U') {
-    score = row.target === 0 ? 100 : (actual / row.target) * 100;
+  if (row.kpi.varianceIndicator === 'U') {
+    score = row.target === 0 ? (actual >= 0 ? 100 : 0) : (actual / row.target) * 100;
   } else {
     if (actual === 0) score = 100;
     else score = row.target === 0 ? 0 : (row.target / actual) * 100;
   }
-  score = Math.max(0, Math.min(100, score));
+  if (!Number.isFinite(score) || score < 0) score = 0;
   let perf: string;
   if (row.kpi.varianceIndicator === 'U') {
     perf = actual >= row.target ? 'TARGET_ACHIEVED' : actual >= row.threshold ? 'BETWEEN_TARGET_AND_THRESHOLD' : 'BELOW_THRESHOLD';
