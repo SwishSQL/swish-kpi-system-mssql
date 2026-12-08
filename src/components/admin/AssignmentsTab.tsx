@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
+import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -38,7 +39,7 @@ function defaultRange(year: number): { from: string; to: string } {
 }
 
 export default function AssignmentsTab() {
-  const { departments } = useApp();
+  const { departments, can } = useApp();
   const [year, setYear] = useState(new Date().getFullYear());
   const [deptFilter, setDeptFilter] = useState('');
   const [q, setQ] = useState('');
@@ -342,7 +343,12 @@ export default function AssignmentsTab() {
         </select>
         <input className="input flex-1 min-w-[160px] sm:flex-none sm:w-56" placeholder="Search employee…" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="hidden sm:block flex-1" />
-        {canManage && <BulkUpload type="assignments" label="KPI Assignments" onDone={load} />}
+        {canManage &&
+          (can('imports.run') && can('kpi_assignments.manage') ? (
+            <BulkUpload type="assignments" label="KPI Assignments" onDone={load} />
+          ) : (
+            <TeamBulkUpload type="assignments" onDone={load} />
+          ))}
         {canManage && (
           <button className="btn-primary" onClick={() => setShowCreate((v) => !v)}>
             {showCreate ? 'Cancel' : '+ Assign KPI'}

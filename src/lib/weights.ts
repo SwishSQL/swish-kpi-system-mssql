@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { db } from './db';
 import { ApiError } from './api';
 
@@ -63,9 +64,10 @@ export async function assertWeightWithinLimit(
   employeeProfileId: string,
   year: number,
   label: string,
-  candidate: WeightCandidate
+  candidate: WeightCandidate,
+  client: Prisma.TransactionClient = db
 ): Promise<void> {
-  const rows: Row[] = await db.kpiAssignment.findMany({
+  const rows: Row[] = await client.kpiAssignment.findMany({
     where: { employeeProfileId, year },
     select: {
       id: true,

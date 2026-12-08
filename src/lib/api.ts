@@ -85,6 +85,10 @@ export async function getCtx(
 
     // Management authority derived from the reporting hierarchy, not only the role.
     if (hasReports) {
+      // A direct line manager can see the KPI library and the assignments of
+      // their own team - the routes scope everything to their reports.
+      perms.add('kpi_library.view');
+      perms.add('kpi_assignments.view');
       perms.add('submissions.view_team');
       perms.add('submissions.submit_team');
       perms.add('dashboards.view_team');

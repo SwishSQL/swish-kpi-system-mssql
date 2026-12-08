@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
+import { loadTeamScope, mayManageEmployee } from '@/lib/teamScope';
 import { logAudit } from '@/lib/audit';
 import { monthBounds } from '@/lib/submissions';
 import { shiftMonth } from '@/lib/approvals';
@@ -26,9 +27,9 @@ const bodySchema = z.object({
  */
 export const POST = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
-  const canManageAny = ctx.perms.has('kpi_assignments.manage');
-  const canManageOwnDept = !canManageAny && ctx.managedDepartmentIds.length > 0;
-  if (!canManageAny && !canManageOwnDept) {
+  const scope = await loadTeamScope(ctx, 'kpi_assignments.manage');
+  const canManageOwnDept = !scope.all;
+  if (!scope.any) {
     throw new ApiError(403, 'You do not have permission to perform this action.');
   }
   const body = bodySchema.parse(await req.json());
@@ -39,10 +40,8 @@ export const POST = wrap(async (req: NextRequest, { params }: { params: { id: st
   });
   if (!assignment) throw new ApiError(404, 'Assignment not found.');
 
-  if (canManageOwnDept) {
-    if (!assignment.employee.departmentId || !ctx.managedDepartmentIds.includes(assignment.employee.departmentId)) {
-      throw new ApiError(403, 'You can only unassign KPIs for someone in a department you manage.');
-    }
+  if (canManageOwnDept && !mayManageEmployee(scope, assignment.employee)) {
+    throw new ApiError(403, 'You can only unassign KPIs for your own team.');
   }
 
   const label = `${assignment.kpi.kpiCode} from ${assignment.employee.fullName}`;

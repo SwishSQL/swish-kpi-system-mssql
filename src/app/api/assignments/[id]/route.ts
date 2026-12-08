@@ -7,6 +7,7 @@ import { round2 } from '@/lib/scoring';
 import { rescoreOpenSubmissions, defaultEffectiveTo } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
 import { assertWeightWithinLimit } from '@/lib/weights';
+import { loadTeamScope, mayManageEmployee } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,9 +96,11 @@ export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: 
  */
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
-  const canManageAny = ctx.perms.has('kpi_assignments.manage');
-  const canManageOwnDept = !canManageAny && ctx.managedDepartmentIds.length > 0;
-  if (!canManageAny && !canManageOwnDept) {
+  const scope = await loadTeamScope(ctx, 'kpi_assignments.manage');
+  // Anyone short of full rights edits their own team only, and every such edit
+  // is flagged for Compliance to review below.
+  const canManageOwnDept = !scope.all;
+  if (!scope.any) {
     throw new ApiError(403, 'You do not have permission to perform this action.');
   }
   const body = patchSchema.parse(await req.json());
@@ -108,10 +111,8 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   });
   if (!assignment) throw new ApiError(404, 'Assignment not found.');
 
-  if (canManageOwnDept) {
-    if (!assignment.employee.departmentId || !ctx.managedDepartmentIds.includes(assignment.employee.departmentId)) {
-      throw new ApiError(403, 'You can only edit assignments for someone in a department you manage.');
-    }
+  if (canManageOwnDept && !mayManageEmployee(scope, assignment.employee)) {
+    throw new ApiError(403, 'You can only edit assignments for your own team.');
   }
 
   // Switching an open-ended assignment off records when it stopped applying,

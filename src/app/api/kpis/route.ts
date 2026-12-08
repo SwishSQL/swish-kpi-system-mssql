@@ -6,6 +6,7 @@ import { wrap, getCtx, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { createKpiWithNextCode } from '@/lib/kpiCode';
 import { notifyUsers, userIdsWithPermission } from '@/lib/notify';
+import { loadTeamScope } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +18,8 @@ const BROAD_LIBRARY_ROLES = ['SUPER_ADMIN', 'ADMIN', 'HR_ADMIN', 'COMPLIANCE_SPE
 export const GET = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
   const canManage = ctx.perms.has('kpi_library.manage');
-  const canPropose = !canManage && ctx.managedDepartmentIds.length > 0;
+  const scope = await loadTeamScope(ctx, 'kpi_library.manage');
+  const canPropose = !canManage && scope.any;
   // kpi_library.view is granted to a department head too now (so the nav item
   // and the Assignments picker work for them), so it can no longer be read as
   // "sees everything" - only the role or the manage permission mean that here.
@@ -41,7 +43,7 @@ export const GET = wrap(async (req: NextRequest) => {
     ...(!fullView
       ? {
           OR: [
-            { responsibleDepartmentId: { in: ctx.managedDepartmentIds } },
+            { responsibleDepartmentId: { in: scope.kpiDepartmentIds } },
             { createdByUserId: ctx.user.id },
           ],
         }
@@ -93,7 +95,11 @@ export const GET = wrap(async (req: NextRequest) => {
     canManage,
     canPropose,
     canApprove: ctx.perms.has('kpi_library.approve'),
-    managedDepartmentIds: ctx.managedDepartmentIds,
+    // The departments the form offers when proposing a KPI: the ones they run,
+    // their own, and those of the people reporting to them.
+    managedDepartmentIds: canManage ? ctx.managedDepartmentIds : scope.kpiDepartmentIds,
+    // Only these may edit an approved KPI of the department.
+    editableDepartmentIds: ctx.managedDepartmentIds,
   });
 });
 
@@ -124,7 +130,8 @@ const kpiSchema = z.object({
 export const POST = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
   const canManage = ctx.perms.has('kpi_library.manage');
-  const canPropose = !canManage && ctx.managedDepartmentIds.length > 0;
+  const scope = await loadTeamScope(ctx, 'kpi_library.manage');
+  const canPropose = !canManage && scope.any;
   if (!canManage && !canPropose) {
     throw new ApiError(403, 'You do not have permission to perform this action.');
   }
@@ -132,10 +139,10 @@ export const POST = wrap(async (req: NextRequest) => {
   const body = kpiSchema.parse(await req.json());
 
   if (canPropose) {
-    if (!body.responsibleDepartmentId || !ctx.managedDepartmentIds.includes(body.responsibleDepartmentId)) {
+    if (!body.responsibleDepartmentId || !scope.kpiDepartmentIds.includes(body.responsibleDepartmentId)) {
       throw new ApiError(
         400,
-        'Choose one of your own departments - a department head can only propose a KPI for a department they manage.'
+        "Choose your own department or your team's - a KPI you propose must belong to a department you manage or that your direct reports work in."
       );
     }
   }

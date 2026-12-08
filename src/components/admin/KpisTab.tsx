@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
+import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
 
 const MATRIX_LABEL: Record<string, string> = { UNIT: 'Unit', TIME: 'Time', PERCENTAGE: 'Percentage' };
 
@@ -34,6 +35,7 @@ export default function KpisTab() {
   const [canApprove, setCanApprove] = useState(false);
   const [canReviewEdits, setCanReviewEdits] = useState(false);
   const [managedDepartmentIds, setManagedDepartmentIds] = useState<string[]>([]);
+  const [editableDepartmentIds, setEditableDepartmentIds] = useState<string[]>([]);
   const [q, setQ] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [freqFilter, setFreqFilter] = useState('');
@@ -75,6 +77,7 @@ export default function KpisTab() {
         setCanApprove(!!r.canApprove);
         setCanReviewEdits(!!r.canReviewEdits);
         setManagedDepartmentIds(r.managedDepartmentIds ?? []);
+        setEditableDepartmentIds(r.editableDepartmentIds ?? r.managedDepartmentIds ?? []);
       })
       .catch((e) => setMsg(e.message));
   }, [q]);
@@ -274,8 +277,10 @@ export default function KpisTab() {
         )}
         <span className="text-[12px] text-slate-400">{rows.length} of {allRows.length}</span>
         <div className="hidden sm:block flex-1" />
-        {canManage && can('imports.run') && (
+        {canManage && can('imports.run') ? (
           <BulkUpload type="kpi_library" label="KPI Library" onDone={load} />
+        ) : (
+          canPropose && <TeamBulkUpload type="kpis" onDone={load} />
         )}
         {(canManage || canPropose) && (
           <button
@@ -509,7 +514,7 @@ export default function KpisTab() {
                 {(canManage || canPropose) && (
                   <td className="table-td whitespace-nowrap">
                     {(canManage ||
-                      (k.approvalStatus === 'APPROVED' && managedDepartmentIds.includes(k.responsibleDepartmentId))) && (
+                      (k.approvalStatus === 'APPROVED' && editableDepartmentIds.includes(k.responsibleDepartmentId))) && (
                       <button
                         className="btn-secondary btn-xs mr-1"
                         onClick={() => {
