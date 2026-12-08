@@ -448,6 +448,64 @@ function MemberList({
   );
 }
 
+/* ---------------------------------------------------------- department list */
+
+function DepartmentList({ departments, onOpen }: { departments: Department[]; onOpen: (id: string) => void }) {
+  const sorted = [...departments].sort(
+    (a, b) => (b.average ?? -1) - (a.average ?? -1) || a.name.localeCompare(b.name)
+  );
+  return (
+    <section className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-slate-200">
+      <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 pb-3 pt-4 sm:px-5">
+        <h3 className="text-[15px] font-semibold text-slate-800">
+          Departments <span className="font-normal text-slate-400">({sorted.length})</span>
+        </h3>
+        <p className="text-[11.5px] text-slate-400">Ticks mark 60, 80 and 90. Select a department to see its employees.</p>
+      </header>
+      <ul className="divide-y divide-slate-100 border-t border-slate-100">
+        {sorted.map((d) => {
+          const color = colorOf(d.average, 'light');
+          const pct = d.average === null ? 0 : Math.max(0, Math.min(100, d.average));
+          return (
+            <li key={d.id}>
+              <button
+                type="button"
+                onClick={() => onOpen(d.id)}
+                className="group flex w-full items-center gap-3 px-3 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 sm:gap-4 sm:px-4"
+              >
+                <span className="min-w-0 flex-1 sm:flex-none sm:w-64">
+                  <span className="block truncate text-[13.5px] font-medium text-slate-800">{d.name}</span>
+                  <span className="block truncate text-[11.5px] text-slate-400">
+                    {d.employeesCounted} of {d.employees} employees counted
+                  </span>
+                </span>
+                <span className="relative hidden h-2 flex-1 rounded-full bg-slate-100 sm:block" aria-hidden>
+                  <span className="strip-fill absolute inset-y-0 left-0 rounded-full" style={{ width: `${pct}%`, background: color }} />
+                  {[60, 80, 90].map((v) => (
+                    <i key={v} className="absolute -top-0.5 h-3 w-px bg-white/90" style={{ left: `${v}%` }} />
+                  ))}
+                </span>
+                <span className="w-[88px] shrink-0 text-right">
+                  {d.average === null ? (
+                    <span className="text-[12px] text-slate-400">{d.pendingEmployees > 0 ? 'Awaiting approval' : 'No data'}</span>
+                  ) : (
+                    <span className="block text-[16px] font-semibold tabular-nums" style={{ color }}>
+                      {fmt(d.average)}%
+                    </span>
+                  )}
+                </span>
+                <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0 -rotate-90 text-slate-300 group-hover:text-slate-500" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m5 8 5 5 5-5" />
+                </svg>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /* -------------------------------------------------------------- range bar */
 
 function RangeBar({
@@ -585,14 +643,15 @@ function DownloadMenu({ from, to, grouped, disabled }: { from: string; to: strin
 /* -------------------------------------------------------------- the screen */
 
 export default function PerformanceView() {
-  const { me, refreshKey } = useApp();
+  const { me, refreshKey, can } = useApp();
   const latest = defaultMonthKey();
   const [from, setFrom] = useState(latest);
   const [to, setTo] = useState(latest);
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [deptId, setDeptId] = useState('');
+  // 'ALL' = every department together; otherwise one department's id.
+  const [deptId, setDeptId] = useState('ALL');
   const seq = useRef(0);
 
   useEffect(() => {
@@ -612,7 +671,37 @@ export default function PerformanceView() {
     () => (data?.departments ?? []).filter((d: Department) => d.employees > 0),
     [data]
   );
-  const dept = departments.find((d) => d.id === deptId) ?? departments[0] ?? null;
+  const companyView = departments.length > 1 && (deptId === 'ALL' || !departments.some((d) => d.id === deptId));
+  const dept = companyView ? null : (departments.find((d) => d.id === deptId) ?? departments[0] ?? null);
+
+  // Everyone in every department together: one average per person, then the
+  // mean of those - the same rule as a single department, just wider.
+  const company = useMemo(() => {
+    if (departments.length < 2) return null;
+    const seen = new Map<string, Member>();
+    for (const d of departments) for (const m of d.members) seen.set(m.profileId, m);
+    const people = [...seen.values()];
+    const counted = people.filter((m) => m.average !== null);
+    const bands: Record<string, number> = { EXCELLENT: 0, GOOD: 0, NEEDS_IMPROVEMENT: 0, CRITICAL: 0 };
+    for (const m of counted) bands[bandOf(m.average)!.key]++;
+    const monthly: MonthCell[] = (data?.months ?? []).map((mk: string, i: number) => {
+      const scores = people
+        .map((m) => m.monthly[i])
+        .filter((c): c is MonthCell => !!c && c.state === 'APPROVED')
+        .map((c) => c.score ?? 0);
+      return scores.length
+        ? { month: mk, state: 'APPROVED' as const, score: scores.reduce((a, b) => a + b, 0) / scores.length }
+        : { month: mk, state: 'NONE' as const, score: null };
+    });
+    return {
+      average: counted.length ? counted.reduce((a, m) => a + (m.average ?? 0), 0) / counted.length : null,
+      employees: people.length,
+      employeesCounted: counted.length,
+      pendingEmployees: people.filter((m) => m.monthsPending > 0).length,
+      bands,
+      monthly,
+    };
+  }, [departments, data]);
 
   const range = rangeLabel(from, to);
   const monthsInRange = monthCount(from, to);
@@ -662,7 +751,7 @@ export default function PerformanceView() {
 
   const deptMemberIds = new Set(departments.flatMap((d) => d.members.map((x) => x.profileId)));
   const teamOutsideDepartments: Member[] = (data.team?.members ?? []).filter((m: Member) => !deptMemberIds.has(m.profileId));
-  const key = `${from}|${to}|${dept?.id ?? ''}`;
+  const key = `${from}|${to}|${dept?.id ?? 'ALL'}`;
 
   const yourScore = mine ? (
     <SideCard
@@ -680,28 +769,34 @@ export default function PerformanceView() {
       {header}
 
       {/* Department heads open on their department; everyone else on themselves. */}
-      {dept ? (
+      {dept || (companyView && company) ? (
         <>
-          {departments.length > 1 && (
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Departments">
-              {departments.map((d) => (
-                <button
-                  key={d.id}
-                  role="tab"
-                  aria-selected={d.id === dept.id}
-                  onClick={() => setDeptId(d.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium ring-1 transition-colors ${
-                    d.id === dept.id
-                      ? 'bg-brand-900 text-white ring-brand-900'
-                      : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'
-                  }`}
-                >
-                  {d.name}
-                </button>
-              ))}
+          {dept && departments.length > 1 && (
+            <div>
+              <button type="button" className="text-[12.5px] text-brand-600 hover:underline" onClick={() => setDeptId('ALL')}>
+                ← {can('dashboards.view_all') ? 'Whole company' : 'All my departments'}
+              </button>
             </div>
           )}
           <div className={`grid gap-4 ${yourScore ? 'xl:grid-cols-[1fr_300px]' : ''}`}>
+            {companyView && company ? (
+              <Hero
+                key={`all|${key}`}
+                title={can('dashboards.view_all') ? 'Whole company' : 'All your departments'}
+                caption={`Average score · ${company.employeesCounted} of ${company.employees} employees in ${departments.length} departments counted`}
+                range={range}
+                roomy={!yourScore}
+                score={company.average}
+                cells={company.monthly}
+                bands={company.bands}
+                bandTotal={company.employeesCounted}
+                note={
+                  company.pendingEmployees > 0
+                    ? `${company.pendingEmployees} ${company.pendingEmployees === 1 ? 'employee has' : 'employees have'} months still waiting for approval`
+                    : undefined
+                }
+              />
+            ) : dept ? (
             <Hero
               key={`dept|${key}`}
               title={`${dept.name} department`}
@@ -717,14 +812,19 @@ export default function PerformanceView() {
                   : undefined
               }
             />
+            ) : null}
             {yourScore}
           </div>
+          {companyView ? (
+            <DepartmentList departments={departments} onOpen={setDeptId} />
+          ) : dept ? (
           <MemberList
             title={`Employees in ${dept.name}`}
             hint="Bars show each person's average. Ticks mark 60, 80 and 90. Select a row for the month-by-month view."
             members={dept.members}
             meId={mine?.profileId ?? null}
           />
+          ) : null}
           {teamOutsideDepartments.length > 0 && (
             <MemberList
               title="Your direct reports"
