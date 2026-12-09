@@ -478,6 +478,29 @@ model Notification {
   @@index([recipientUserId, isRead])
 }
 
+// One KPI-submission reminder email to a department manager. Kept apart from
+// the audit log (which records the same send) so each department card can show
+// its last reminder cheaply, and a repeat within 24 hours can be warned about.
+// No relations on purpose: a reminder is history and must outlive a renamed or
+// removed department, manager or sender.
+model SubmissionReminder {
+  id               String   @id @default(cuid())
+  departmentId     String
+  departmentName   String
+  submissionMonth  String   // "YYYY-MM"
+  recipientEmail   String
+  recipientName    String
+  sentByUserId     String
+  eligibleCount    Int
+  pendingCount     Int
+  // SENT | FAILED
+  status           String
+  error            String   @default("") @db.NVarChar(Max)
+  sentAt           DateTime @default(now())
+
+  @@index([submissionMonth, departmentId, sentAt])
+}
+
 model SystemSetting {
   key       String   @id
   value     String   @db.NVarChar(Max)

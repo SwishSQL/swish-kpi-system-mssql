@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/components/AppContext';
 import { api, fmt, monthKeyNow } from '@/lib/clientApi';
+import { AllRemindersDialog, DepartmentReminderDialog, fmtWhen } from '@/components/ReminderDialogs';
 
 const PERF_BADGE: Record<string, string> = {
   TARGET_ACHIEVED: 'bg-emerald-100 text-emerald-700',
@@ -92,6 +93,10 @@ export default function SubmissionsPage() {
   // Employee a notification asked us to open, held until the data arrives.
   const [focusId, setFocusId] = useState<string | null>(null);
   const focusHandled = useRef(false);
+  // Submission reminders: the department whose dialog is open, "all", and the outcome.
+  const [reminderDept, setReminderDept] = useState<string | null>(null);
+  const [reminderAll, setReminderAll] = useState(false);
+  const [reminderMsg, setReminderMsg] = useState('');
 
   // Read straight from the URL rather than useSearchParams, which would force a
   // Suspense boundary around this client page purely for two optional params.
@@ -166,7 +171,14 @@ export default function SubmissionsPage() {
 
   // The topbar's department picker and the tab strip are the same choice shown
   // twice; whichever one moves, the other follows.
-  useEffect(() => { setDeptTab(departmentId); }, [departmentId]);
+  // On first load a ?department= link wins over the picker's empty default -
+  // once; after that the picker drives the tab as before.
+  const linkDeptUsed = useRef(false);
+  useEffect(() => {
+    const fromLink = linkDeptUsed.current ? null : new URLSearchParams(window.location.search).get('department');
+    linkDeptUsed.current = true;
+    setDeptTab(departmentId || fromLink || '');
+  }, [departmentId]);
 
   // A filter change must not leave the reader stranded on a page that no
   // longer exists.
@@ -263,14 +275,52 @@ export default function SubmissionsPage() {
 
       {/* Department tabs — three hundred people in one list is unreadable, and
           almost everyone arrives wanting a single department. */}
+      {reminderMsg && (
+        <div
+          className={`flex items-start gap-2 text-sm px-3 py-2 rounded-md border mb-3 ${
+            reminderMsg.startsWith('✔') ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}
+        >
+          <div className="flex-1">{reminderMsg}</div>
+          <button className="shrink-0 leading-none" onClick={() => setReminderMsg('')} title="Dismiss">✕</button>
+        </div>
+      )}
+
       {showOverview && (
         <DepartmentOverview
           tabs={tabs}
+          canSendReminders={!!data?.canSendReminders}
+          onRemind={(id: string) => setReminderDept(id)}
+          onRemindAll={() => setReminderAll(true)}
           onOpen={(id: string) => {
             setListAll(false);
             setDeptTab(id);
           }}
           onShowAll={() => setListAll(true)}
+        />
+      )}
+
+      {reminderDept && (
+        <DepartmentReminderDialog
+          month={month}
+          departmentId={reminderDept}
+          onClose={() => setReminderDept(null)}
+          onSent={(msg) => {
+            setReminderDept(null);
+            setReminderMsg(msg);
+            refresh();
+          }}
+        />
+      )}
+      {reminderAll && (
+        <AllRemindersDialog
+          month={month}
+          onClose={() => setReminderAll(false)}
+          onSent={(msg) => {
+            setReminderAll(false);
+            setReminderMsg(msg);
+            refresh();
+          }}
         />
       )}
 
@@ -429,12 +479,19 @@ function DepartmentOverview({
   tabs,
   onOpen,
   onShowAll,
+  canSendReminders,
+  onRemind,
+  onRemindAll,
 }: {
   tabs: any[];
   onOpen: (id: string) => void;
   onShowAll: () => void;
+  canSendReminders: boolean;
+  onRemind: (id: string) => void;
+  onRemindAll: () => void;
 }) {
   const sum = (k: string) => tabs.reduce((s, t) => s + (t.people?.[k] ?? 0), 0);
+  const anyPending = tabs.some((t) => t.id && (t.people?.notSubmitted ?? 0) + (t.people?.returned ?? 0) > 0);
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
@@ -446,20 +503,35 @@ function DepartmentOverview({
         <span className="text-red-700">{sum('returned')} returned</span>
         <span className="text-slate-500">{sum('notSubmitted')} not submitted</span>
         <div className="flex-1" />
+        {canSendReminders && (
+          <button
+            className="btn-secondary !py-1 !px-2.5 text-xs"
+            onClick={onRemindAll}
+            disabled={!anyPending}
+            title={anyPending ? 'Email every department manager with employees pending' : 'Every eligible employee has submitted'}
+          >
+            ✉ Send All Reminders
+          </button>
+        )}
         <button className="text-brand-600 hover:underline" onClick={onShowAll}>
           Show everyone
         </button>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {tabs.map((t) => (
-          <DepartmentCard key={t.id ?? '_none'} t={t} onOpen={() => onOpen(t.id ?? '')} />
+          <DepartmentCard
+            key={t.id ?? '_none'}
+            t={t}
+            onOpen={() => onOpen(t.id ?? '')}
+            onRemind={canSendReminders && t.id ? () => onRemind(t.id) : null}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
+function DepartmentCard({ t, onOpen, onRemind }: { t: any; onOpen: () => void; onRemind: (() => void) | null }) {
   const k = t.people ?? { people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0 };
   const pct = (n: number) => (k.people === 0 ? 0 : (n / k.people) * 100);
   const needsAttention = k.returned > 0;
@@ -470,11 +542,21 @@ function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
     ['Returned', k.returned, k.returned > 0 ? 'text-red-700' : 'text-slate-400'],
     ['Approved', k.approved, k.approved > 0 ? 'text-emerald-700' : 'text-slate-400'],
   ];
+  const pending = k.notSubmitted + k.returned;
   return (
-    <button
-      type="button"
+    // A div acting as the button: the card holds its own Send Reminder button,
+    // and a button may not sit inside another.
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
-      className={`text-left rounded-xl border bg-white p-4 shadow-sm transition hover:shadow-md hover:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500 ${
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className={`cursor-pointer text-left rounded-xl border bg-white p-4 shadow-sm transition hover:shadow-md hover:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500 ${
         needsAttention ? 'border-red-200' : 'border-slate-200'
       }`}
     >
@@ -505,7 +587,27 @@ function DepartmentCard({ t, onOpen }: { t: any; onOpen: () => void }) {
           </div>
         ))}
       </div>
-    </button>
+
+      {onRemind && (
+        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2">
+          <button
+            type="button"
+            className="btn-secondary !py-1 !px-2.5 text-xs"
+            disabled={pending === 0}
+            title={pending === 0 ? 'Every eligible employee has submitted' : `Email the department manager about ${pending} pending employee${pending === 1 ? '' : 's'}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemind();
+            }}
+          >
+            ✉ Send Reminder
+          </button>
+          <span className="text-[11px] text-slate-400 truncate">
+            {t.lastReminderAt ? `Last reminder ${fmtWhen(t.lastReminderAt)}` : 'No reminder sent'}
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
 

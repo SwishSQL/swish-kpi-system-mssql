@@ -194,10 +194,21 @@ export const GET = wrap(async (req: NextRequest) => {
     deptTally.set(key, t);
   }
 
+  // Last successful reminder email per department for this month (see
+  // /api/reminders), shown on each department card.
+  const lastReminders = await db.submissionReminder.groupBy({
+    by: ['departmentId'],
+    where: { submissionMonth: monthKey, status: 'SENT' },
+    _max: { sentAt: true },
+  });
+  const lastReminderByDept = new Map(lastReminders.map((l) => [l.departmentId, l._max.sentAt]));
+  const canSendReminders = ctx.perms.has('submissions.send_reminders');
+
   const departmentTabs = deptCounts
     .map((d) => {
       const t = deptTally.get(d.departmentId);
       return {
+        lastReminderAt: d.departmentId ? (lastReminderByDept.get(d.departmentId) ?? null) : null,
         id: d.departmentId,
         name: d.departmentId ? (nameById.get(d.departmentId) ?? 'Unknown') : 'No department',
         employees: d._count._all,
@@ -232,7 +243,7 @@ export const GET = wrap(async (req: NextRequest) => {
 
   const pagination = { page: safePage, pageSize, totalPages, totalEmployees };
   if (pageProfiles.length === 0) {
-    return NextResponse.json({ period, editable, employees: [], pagination, departmentTabs });
+    return NextResponse.json({ period, editable, employees: [], pagination, departmentTabs, canSendReminders });
   }
 
   const profileIds = pageProfiles.map((p) => p.id);
@@ -527,5 +538,6 @@ export const GET = wrap(async (req: NextRequest) => {
     employees,
     pagination,
     departmentTabs,
+    canSendReminders,
   });
 });
