@@ -9,3 +9,6 @@ next-env.d.ts
 coverage/
 .DS_Store
 scripts/rescore-backup-*.json
+
+# local-only files, never pushed
+logs/
