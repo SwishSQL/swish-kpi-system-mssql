@@ -99,25 +99,26 @@ export const POST = wrap(async (req: NextRequest) => {
   if (!approval) throw new ApiError(404, 'Nothing has been submitted for this employee and month.');
   if (approval.stage === 'APPROVED') throw new ApiError(409, 'This month is already fully approved.');
 
-  const authority = await authorityOver(
-    {
-      profileId: ctx.profile?.id ?? null,
-      employeeId: ctx.profile?.employeeId ?? null,
-      systemRole: ctx.user.systemRole,
-      perms: ctx.perms,
-    },
-    approval.employeeProfileId
-  );
-
-  const rows = await db.kpiSubmission.findMany({
-    where: {
-      employeeProfileId: approval.employeeProfileId,
-      submissionMonth: body.month,
-      // A rejected KPI is back with the employee - nobody approves it until it returns.
-      submissionStatus: { notIn: ['DRAFT', 'REJECTED'] },
-    },
-    include: { kpiAssignment: { select: { kpi: { select: { kpiCode: true } } } } },
-  });
+  const [authority, rows] = await Promise.all([
+    authorityOver(
+      {
+        profileId: ctx.profile?.id ?? null,
+        employeeId: ctx.profile?.employeeId ?? null,
+        systemRole: ctx.user.systemRole,
+        perms: ctx.perms,
+      },
+      approval.employeeProfileId
+    ),
+    db.kpiSubmission.findMany({
+      where: {
+        employeeProfileId: approval.employeeProfileId,
+        submissionMonth: body.month,
+        // A rejected KPI is back with the employee - nobody approves it until it returns.
+        submissionStatus: { notIn: ['DRAFT', 'REJECTED'] },
+      },
+      include: { kpiAssignment: { select: { kpi: { select: { kpiCode: true } } } } },
+    }),
+  ]);
 
   const actionable = rows
     .map((r) => ({ row: r, level: actionableLevel(authority.levels, r.stage as Stage) }))
@@ -141,7 +142,14 @@ export const POST = wrap(async (req: NextRequest) => {
     .map((a) => a.level)
     .sort((x, y) => LEVEL_ORDER.indexOf(y) - LEVEL_ORDER.indexOf(x))[0];
 
-  const shape = await getChainShape(approval.employeeProfileId);
+  // Read-only lookups run in parallel and outside the transaction, so it holds
+  // its locks only for the writes. The recipient lists are fetched up front
+  // because the next stage is only known inside the transaction.
+  const [shape, complianceIds, managerIds] = await Promise.all([
+    getChainShape(approval.employeeProfileId),
+    complianceUserIds(),
+    managerUserIdsFor(approval.employeeProfileId),
+  ]);
   let nextStage: Stage = approval.stage as Stage;
 
   await db.$transaction(async (tx) => {
@@ -207,10 +215,7 @@ export const POST = wrap(async (req: NextRequest) => {
       }
     } else {
       // Tell whoever the next stage belongs to.
-      const recipients =
-        nextStage === 'PENDING_COMPLIANCE'
-          ? await complianceUserIds()
-          : await managerUserIdsFor(approval.employeeProfileId);
+      const recipients = nextStage === 'PENDING_COMPLIANCE' ? complianceIds : managerIds;
       await notifyUsers(tx, recipients, {
         type: 'APPROVAL_PENDING',
         title: 'Submission awaiting your approval',
