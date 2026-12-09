@@ -425,15 +425,17 @@ export const GET = wrap(async (req: NextRequest) => {
                 authority.isAdmin &&
                 sub.submissionStatus !== 'DRAFT' &&
                 sub.stage !== 'PENDING_LINE_MANAGER',
-              // An admin may correct any KPI at any stage; everyone else only
-              // while it is theirs to act on.
+              // An admin may correct any KPI at any stage, even in a closed or
+              // locked month (the save route already allows it - the Edit button
+              // used to vanish after "Back one stage" on an old month). Everyone
+              // else only while the month is open and the KPI is theirs to act on.
               canEdit:
-                editable.editable &&
-                (authority.isAdmin ||
-                  (sub.stage !== 'APPROVED' &&
-                    (authority.levels.length > 0
-                      ? sub.submissionStatus !== 'REJECTED' && !!actionableLevel(authority.levels, sub.stage as Stage)
-                      : employeeMayEdit(sub, shape)))),
+                authority.isAdmin ||
+                (editable.editable &&
+                  sub.stage !== 'APPROVED' &&
+                  (authority.levels.length > 0
+                    ? sub.submissionStatus !== 'REJECTED' && !!actionableLevel(authority.levels, sub.stage as Stage)
+                    : employeeMayEdit(sub, shape))),
             }
           : null,
       };

@@ -694,7 +694,7 @@ function EmployeeCard({
   }
 
   const rowEditable = (row: any) =>
-    emp.canSubmit &&
+    (emp.canSubmit || !!row.submission?.canEdit) &&
     (!row.submission ||
       row.submission.submissionStatus === 'DRAFT' ||
       !!row.submission.canEdit ||
