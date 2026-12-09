@@ -37,6 +37,10 @@ function matches(row: Row, where: any): boolean {
       continue;
     }
     const c = cond as any;
+    if ('none' in c) {
+      if ((value as Row[]).some((r) => matches(r, c.none))) return false;
+      continue;
+    }
     if ('some' in c) {
       if (!(value as Row[]).some((r) => matches(r, c.some))) return false;
       continue;
@@ -54,7 +58,7 @@ function matches(row: Row, where: any): boolean {
 
 let seq = 0;
 function asg(over: Partial<Row> & { kpiCode: string }): Row {
-  const { kpiCode, kpiActive = true, results = [], ...rest } = over as any;
+  const { kpiCode, kpiActive = true, results = [], submittedMonths = [], ...rest } = over as any;
   return {
     id: `a${++seq}`,
     employeeProfileId: 'emp1',
@@ -68,6 +72,8 @@ function asg(over: Partial<Row> & { kpiCode: string }): Row {
     effectiveTo: null,
     kpi: { kpiCode, isActive: kpiActive, approvalStatus: 'APPROVED' },
     submissions: (results as string[]).map((m) => ({ submissionMonth: m })),
+    // The employee's submitted months (SubmissionApproval rows).
+    employee: { approvals: (submittedMonths as string[]).map((m) => ({ submissionMonth: m })) },
     ...rest,
   };
 }
@@ -122,6 +128,27 @@ describe('applicableAssignmentWhere - historical monthly assignment', () => {
     const rows = [asg({ kpiCode: 'L', isActive: false, results: ['2026-06'] })];
     expect(shown(rows, '2026-06')).toEqual(['L']);
     expect(shown(rows, '2026-08')).toEqual([]);
+  });
+
+  it('keeps a submitted month to the KPIs it was submitted with (KPI469-471 vs a later 806-808 set)', () => {
+    const submitted = ['2026-07'];
+    const rows = [
+      ...['KPI469', 'KPI470', 'KPI471'].map((k) => asg({ kpiCode: k, results: ['2026-07'], submittedMonths: submitted })),
+      // Assigned later, back-dated to 1 January, no July result.
+      ...['KPI806', 'KPI807', 'KPI808'].map((k) => asg({ kpiCode: k, submittedMonths: submitted })),
+    ];
+    expect(shown(rows, '2026-07')).toEqual(['KPI469', 'KPI470', 'KPI471']);
+    // A month not yet submitted still follows the assignment windows.
+    expect(shown(rows, '2026-08')).toEqual(['KPI469', 'KPI470', 'KPI471', 'KPI806', 'KPI807', 'KPI808']);
+  });
+
+  it('shows every assigned KPI in a month not yet submitted, results or not', () => {
+    const rows = [
+      asg({ kpiCode: 'KPI226', weight: 25 }),
+      asg({ kpiCode: 'KPI426', weight: 50 }),
+      asg({ kpiCode: 'KPI999', weight: 25 }),
+    ];
+    expect(shown(rows, '2026-07')).toEqual(['KPI226', 'KPI426', 'KPI999']);
   });
 
   it('reproduces the reported case: an old set closed, a new one started, 3/3 at 100%', () => {

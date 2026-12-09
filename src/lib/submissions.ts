@@ -70,6 +70,12 @@ export async function getVacationingEmployeeIds(
  *     every month of the year, which is what put two KPI sets and 200% weight
  *     on one employee. No end date is invented for it; see
  *     scripts/report-assignment-history.sql for listing those rows.
+ *     Rule 2 applies only while the employee's month is still open: once it
+ *     has been submitted (a SubmissionApproval exists), its KPI set is fixed to
+ *     what was submitted - submit refuses a month with any due KPI unanswered,
+ *     so every KPI that belonged to it carries a result (rule 1). A KPI with
+ *     no result in a submitted month was assigned afterwards, typically a
+ *     replacement set back-dated to 1 January, and is not part of that month.
  *
  * Current status alone never decides it: isActive only says whether an open
  * window is still running.
@@ -90,6 +96,7 @@ export function applicableAssignmentWhere(monthKey: string): Prisma.KpiAssignmen
           { effectiveFrom: { lte: end } },
           { OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] },
           { OR: [{ isActive: true, kpi: { isActive: true } }, { effectiveTo: { not: null } }] },
+          { employee: { approvals: { none: { submissionMonth: monthKey } } } },
         ],
       },
     ],
