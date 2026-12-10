@@ -57,9 +57,10 @@ function previewScore(row: any, actualStr: string): { score: number; perf: strin
     score = row.target === 0 ? (actual >= 0 ? 100 : 0) : (actual / row.target) * 100;
   } else {
     if (actual === 0) score = 100;
-    else score = row.target === 0 ? 0 : Math.min(100, (row.target / actual) * 100);
+    else score = row.target === 0 ? 0 : (row.target / actual) * 100;
   }
   if (!Number.isFinite(score) || score < 0) score = 0;
+  score = Math.min(100, score);
   let perf: string;
   if (row.kpi.varianceIndicator === 'U') {
     perf = actual >= row.target ? 'TARGET_ACHIEVED' : actual >= row.threshold ? 'BETWEEN_TARGET_AND_THRESHOLD' : 'BELOW_THRESHOLD';

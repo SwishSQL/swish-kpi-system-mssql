@@ -46,14 +46,13 @@ export interface ScoreInput {
  * changes how it is scored, and the result is always a percentage of target.
  *
  *   U (higher is better): Achievement = Actual / Target x 100
- *   D (lower is better):  Achievement = Target / Actual x 100, at most 100
+ *   D (lower is better):  Achievement = Target / Actual x 100
  *
- * U has no upper cap: producing more than asked is extra achievement (1,200
- * orders against 1,000 = 120%, 5 dashboards against 3 = 166.67%).
- * D is capped at 100: for a deadline or a limit (days to deliver, rejection
- * rate, complaints) hitting the target is the best there is, and the ratio
- * explodes as Actual approaches 0 (1 day against 5 would read 500%). Missing
- * the target still scales down (8 days against 5 = 62.5%).
+ * Every KPI is capped at 100%, whichever way it points: beating the target
+ * earns full marks, not extra (1,200 orders against 1,000 = 100%, 1 day
+ * against a 5-day limit = 100%). Missing the target still scales down
+ * (800 against 1,000 = 80%, 8 days against 5 = 62.5%). The cap also keeps a
+ * weighted total from passing 100 while the weights add up to 100.
  *
  * Zero cases:
  *   D with Actual = 0: 100 (nothing recorded against a lower-is-better
@@ -79,12 +78,12 @@ export function computeScore(input: ScoreInput): number {
     } else if (input.target === 0) {
       score = 0;
     } else {
-      score = Math.min(100, (input.target / input.actual) * 100);
+      score = (input.target / input.actual) * 100;
     }
   }
 
   if (!Number.isFinite(score) || score < 0) score = 0;
-  return round2(score);
+  return round2(Math.min(100, score));
 }
 
 /**
