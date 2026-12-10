@@ -97,6 +97,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         api(`/api/submissions?month=${prev}`)
           .then((sub) => {
             const own = sub.employees?.[0];
+            // Nothing was due last month (a KPI that starts this month): open
+            // this month instead of an empty page and a "you haven't recorded" nag.
+            if (own && own.rows.length === 0) {
+              const params = new URLSearchParams(window.location.search);
+              if (!params.has('month') && !params.has('employee')) setMonth(current);
+              return;
+            }
             if (!own || own.rows.some((r: any) => r.submission)) return;
             setPendingPrevMonth(prev);
             // A direct link (a notification, a bookmark) always wins over this guess.

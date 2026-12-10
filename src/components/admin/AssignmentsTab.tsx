@@ -26,17 +26,21 @@ function monthRange(a: any): string {
 }
 
 /**
- * A new assignment is due for 3 months by default - this month and the next two,
- * stopping at December because an assignment belongs to one year. Another year
- * starts at January. "Start/End of year" is still one click away for a KPI that
- * really is due all year.
+ * A new assignment is due for 3 months by default - this month and the next two.
+ * In November or December that runs into the next year: `next` says the end
+ * month belongs to year + 1 (saved as two records, one per year, since an
+ * assignment belongs to one year). Another year starts at January.
  */
-function defaultRange(year: number): { from: string; to: string } {
+function defaultRange(year: number): { from: string; to: string; next: boolean } {
   const now = new Date();
-  if (year !== now.getFullYear()) return { from: '1', to: '3' };
+  if (year !== now.getFullYear()) return { from: '1', to: '3', next: false };
   const m = now.getMonth() + 1;
-  return { from: String(m), to: String(Math.min(m + 2, 12)) };
+  return m + 2 > 12
+    ? { from: String(m), to: String(m + 2 - 12), next: true }
+    : { from: String(m), to: String(m + 2), next: false };
 }
+
+const endOfMonthIso = (y: number, month1to12: number) => new Date(Date.UTC(y, month1to12, 0, 23, 59, 59)).toISOString();
 
 export default function AssignmentsTab() {
   const { departments, can } = useApp();
@@ -64,6 +68,69 @@ export default function AssignmentsTab() {
   // assigning has always behaved. Same month in both = due that month only.
   const [fromMonth, setFromMonth] = useState(() => defaultRange(new Date().getFullYear()).from);
   const [toMonth, setToMonth] = useState(() => defaultRange(new Date().getFullYear()).to);
+  // True when "Due until" falls in the year after the one being assigned.
+  const [toNext, setToNext] = useState(() => defaultRange(new Date().getFullYear()).next);
+  // Extend: push an assignment's end month later, into next year if need be.
+  const [extending, setExtending] = useState<any>(null);
+  const [extendMonth, setExtendMonth] = useState('');
+  const [extendBusy, setExtendBusy] = useState(false);
+  const [extendError, setExtendError] = useState('');
+
+  function openExtend(a: any) {
+    const end = new Date(a.effectiveTo);
+    const to = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 3, 1));
+    setExtendMonth(`${to.getUTCFullYear()}-${String(to.getUTCMonth() + 1).padStart(2, '0')}`);
+    setExtendError('');
+    setExtending(a);
+  }
+
+  async function confirmExtend() {
+    if (!extending) return;
+    const [ty, tm] = extendMonth.split('-').map(Number);
+    const end = new Date(extending.effectiveTo);
+    if (!ty || !tm || ty * 12 + tm <= end.getUTCFullYear() * 12 + end.getUTCMonth() + 1) {
+      setExtendError('Pick a month after the current end month.');
+      return;
+    }
+    if (ty > year + 1) {
+      setExtendError(`Extend up to ${year + 1} at a time; extend again from ${year + 1} to go further.`);
+      return;
+    }
+    setExtendBusy(true);
+    setExtendError('');
+    try {
+      if (ty === year) {
+        await api(`/api/assignments/${extending.id}`, { method: 'PATCH', body: { effectiveTo: endOfMonthIso(year, tm) } });
+      } else {
+        // Into next year: a continuation record for year + 1 first (it can be
+        // refused - duplicate, weights), then this one is closed at December.
+        await api('/api/assignments', {
+          body: {
+            employeeId: extending.employeeId,
+            kpiId: extending.kpiId,
+            year: year + 1,
+            target: extending.target,
+            threshold: extending.threshold,
+            weight: extending.weight,
+            ...(extending.frequency ? { frequency: extending.frequency } : {}),
+            ...(extending.formOfSubmission ? { formOfSubmission: extending.formOfSubmission } : {}),
+            effectiveFrom: new Date(Date.UTC(year + 1, 0, 1)).toISOString(),
+            effectiveTo: endOfMonthIso(year + 1, tm),
+          },
+        });
+        if (end.getUTCMonth() !== 11) {
+          await api(`/api/assignments/${extending.id}`, { method: 'PATCH', body: { effectiveTo: endOfMonthIso(year, 12) } });
+        }
+      }
+      setMsg(`✔ Extended ${extending.kpiCode} for ${extending.employeeName} until ${MONTHS[tm - 1]} ${ty}.`);
+      setExtending(null);
+      load();
+    } catch (err: any) {
+      setExtendError(err.message);
+    } finally {
+      setExtendBusy(false);
+    }
+  }
   const [assigning, setAssigning] = useState(false);
   const [edit, setEdit] = useState<any>(null);
   // Shown inside the dialog: the page-level message sits behind the dimmed
@@ -213,7 +280,11 @@ export default function AssignmentsTab() {
       setMsg('Pick at least one KPI first.');
       return;
     }
-    if (fromMonth && toMonth && Number(toMonth) < Number(fromMonth)) {
+    if (toNext && !toMonth) {
+      setMsg(`Pick the end month in ${year + 1}.`);
+      return;
+    }
+    if (!toNext && fromMonth && toMonth && Number(toMonth) < Number(fromMonth)) {
       setMsg(`"Due until" is before "Due from" — nothing would ever be due. Pick ${MONTHS[Number(fromMonth) - 1]} or later.`);
       return;
     }
@@ -226,24 +297,46 @@ export default function AssignmentsTab() {
       const k = kpiById.get(id);
       const v = picked[id];
       try {
-        await api('/api/assignments', {
-          body: {
-            employeeId: employeeId.trim(),
-            kpiId: id,
-            year,
-            target: Number(v.target),
-            threshold: Number(v.threshold || v.target),
-            weight: Number(v.weight),
-            ...(frequency ? { frequency } : {}),
-            // First day of the "from" month, last day of the "to" month, so
-            // the whole of both months counts as due. "Start of year" is sent
-            // explicitly - the server's own default is the current month.
-            effectiveFrom: new Date(Date.UTC(year, fromMonth ? Number(fromMonth) - 1 : 0, 1)).toISOString(),
-            ...(toMonth
-              ? { effectiveTo: new Date(Date.UTC(year, Number(toMonth), 0, 23, 59, 59)).toISOString() }
-              : {}),
-          },
-        });
+        const base = {
+          employeeId: employeeId.trim(),
+          kpiId: id,
+          target: Number(v.target),
+          threshold: Number(v.threshold || v.target),
+          weight: Number(v.weight),
+          ...(frequency ? { frequency } : {}),
+        };
+        // First day of the "from" month, last day of the "to" month, so the
+        // whole of both months counts as due. "Start of year" is sent
+        // explicitly - the server's own default is the current month. A range
+        // that runs into next year is two records, one per year; the second
+        // goes first so a refusal there leaves nothing half-assigned.
+        if (toNext) {
+          await api('/api/assignments', {
+            body: {
+              ...base,
+              year: year + 1,
+              effectiveFrom: new Date(Date.UTC(year + 1, 0, 1)).toISOString(),
+              effectiveTo: endOfMonthIso(year + 1, Number(toMonth)),
+            },
+          });
+          await api('/api/assignments', {
+            body: {
+              ...base,
+              year,
+              effectiveFrom: new Date(Date.UTC(year, fromMonth ? Number(fromMonth) - 1 : 0, 1)).toISOString(),
+              effectiveTo: endOfMonthIso(year, 12),
+            },
+          });
+        } else {
+          await api('/api/assignments', {
+            body: {
+              ...base,
+              year,
+              effectiveFrom: new Date(Date.UTC(year, fromMonth ? Number(fromMonth) - 1 : 0, 1)).toISOString(),
+              ...(toMonth ? { effectiveTo: endOfMonthIso(year, Number(toMonth)) } : {}),
+            },
+          });
+        }
         done.push(k?.kpiCode ?? id);
       } catch (err: any) {
         failed.push(`${k?.kpiCode ?? id}: ${err.message}`);
@@ -273,6 +366,7 @@ export default function AssignmentsTab() {
       setFrequency('');
       setFromMonth(defaultRange(year).from);
       setToMonth(defaultRange(year).to);
+      setToNext(defaultRange(year).next);
     }
     load();
   }
@@ -332,6 +426,7 @@ export default function AssignmentsTab() {
           setYear(y);
           setFromMonth(defaultRange(y).from);
           setToMonth(defaultRange(y).to);
+          setToNext(defaultRange(y).next);
         }}>
           {[year - 2, year - 1, year, year + 1].filter((v, i, a) => a.indexOf(v) === i).sort().map((y) => (
             <option key={y} value={y}>{y}</option>
@@ -388,13 +483,27 @@ export default function AssignmentsTab() {
             </div>
             <div>
               <label className="label">Due until</label>
-              <select className="input" value={toMonth} onChange={(e) => setToMonth(e.target.value)}>
-                <option value="">End of {year}</option>
-                {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-              </select>
+              <div className="flex gap-1">
+                <select className="input" value={toMonth} onChange={(e) => setToMonth(e.target.value)}>
+                  {!toNext && <option value="">End of {year}</option>}
+                  {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+                </select>
+                <select
+                  className="input w-24"
+                  value={toNext ? 'next' : 'same'}
+                  onChange={(e) => {
+                    const next = e.target.value === 'next';
+                    setToNext(next);
+                    if (next && !toMonth) setToMonth('1');
+                  }}
+                >
+                  <option value="same">{year}</option>
+                  <option value="next">{year + 1}</option>
+                </select>
+              </div>
             </div>
             <div className="text-[11.5px] text-slate-400 pb-2 sm:col-span-full">
-              Default: due for 3 months from this month. Choose "Start of {year}" / "End of {year}" for a KPI that is due all year.
+              Default: due for 3 months from this month. Pick {year + 1} as the end year to run past December (saved as one record per year). Choose "Start of {year}" / "End of {year}" for a KPI that is due all year.
             </div>
             <div className="text-[11.5px] text-slate-400 pb-2">
               {deptFilter
@@ -591,6 +700,15 @@ export default function AssignmentsTab() {
                 {canManage && (
                   <td className="table-td whitespace-nowrap">
                     <button className="btn-secondary btn-xs mr-1" onClick={() => { setEditError(''); setEdit({ ...a }); }}>Edit</button>
+                    {a.isActive && a.effectiveTo && (
+                      <button
+                        className="btn-secondary btn-xs mr-1"
+                        title="Keep this KPI going for more months - into next year too - without assigning it again"
+                        onClick={() => openExtend(a)}
+                      >
+                        Extend
+                      </button>
+                    )}
                     {a.isActive && (
                       <button
                         className="btn-secondary btn-xs mr-1"
@@ -675,6 +793,38 @@ export default function AssignmentsTab() {
               <button className="btn-secondary" disabled={unassignBusy} onClick={() => setUnassigning(null)}>Cancel</button>
               <button className="btn-primary" disabled={unassignBusy || !unassignMonth} onClick={confirmUnassign}>
                 {unassignBusy ? 'Working…' : 'Unassign'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {extending && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !extendBusy && setExtending(null)}
+        >
+          <div className="card w-full sm:max-w-md p-5 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">Extend this KPI for {extending.employeeName}?</h3>
+            <div className="mt-3 rounded-md bg-slate-50 border border-slate-200 px-3 py-2 text-[13px] text-slate-700">
+              <span className="font-mono text-[11px] text-slate-400">{extending.kpiCode}</span> {extending.kpiName}
+              <div className="text-[11.5px] text-slate-400 mt-0.5">Currently: {monthRange(extending)}</div>
+            </div>
+            <label className="label mt-3">Due until</label>
+            <input type="month" className="input w-full" value={extendMonth} onChange={(e) => setExtendMonth(e.target.value)} />
+            <p className="text-[12.5px] text-slate-500 mt-3">
+              Same target, threshold and weight carry on. Going past December adds a {year + 1} record automatically, so
+              there is nothing to assign again. The employee&apos;s weights must still total at most 100% in every month.
+            </p>
+            {extendError && (
+              <div role="alert" className="mt-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
+                {extendError}
+              </div>
+            )}
+            <div className="flex gap-2 justify-end mt-4">
+              <button className="btn-secondary" disabled={extendBusy} onClick={() => setExtending(null)}>Cancel</button>
+              <button className="btn-primary" disabled={extendBusy || !extendMonth} onClick={confirmExtend}>
+                {extendBusy ? 'Working…' : 'Extend'}
               </button>
             </div>
           </div>
