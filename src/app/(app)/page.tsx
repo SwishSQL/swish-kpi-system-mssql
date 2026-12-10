@@ -686,6 +686,10 @@ function EmployeeCard({
   // KPIs whose comments panel is open, keyed by assignmentId.
   const [commentsOpen, setCommentsOpen] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  // The month-level result of an approve, shown at once while the page
+  // reloads in the background; dropped as soon as fresh data arrives.
+  const [approvedNow, setApprovedNow] = useState<{ stage: string; stageLabel: string } | null>(null);
+  useEffect(() => setApprovedNow(null), [emp]);
   // Set to a target month string while the "move month" dialog is open; null when closed.
   const [moveTo, setMoveTo] = useState<string | null>(null);
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
@@ -1161,6 +1165,7 @@ function EmployeeCard({
       const res = await api('/api/approvals', {
         body: { employeeProfileId: emp.profile.id, month },
       });
+      setApprovedNow({ stage: res.stage, stageLabel: res.stageLabel });
       setMsg({ kind: 'ok', text: `Approved. Now: ${res.stageLabel}.` });
       onSaved();
     } catch (err: any) {
@@ -1287,7 +1292,7 @@ function EmployeeCard({
     </button>
   );
 
-  const approveButton = emp.canApproveAs && (
+  const approveButton = emp.canApproveAs && !approvedNow && (
     <button className="btn-primary w-full sm:w-auto" onClick={approve} disabled={busy}>
       {busy ? 'Working…' : '✓ ' + (LEVEL_LABEL[emp.canApproveAs] ?? 'Approve')}
     </button>
@@ -1314,9 +1319,9 @@ function EmployeeCard({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="font-semibold text-slate-800 text-sm">{emp.profile.fullName}</span>
                 <span className={`badge ${progressBadge.cls}`}>{progressBadge.text}</span>
-                {emp.approval && (
-                  <span className={`badge ${STAGE_BADGE[emp.approval.stage] ?? 'bg-slate-100 text-slate-600'}`}>
-                    {emp.approval.stageLabel}
+                {(approvedNow ?? emp.approval) && (
+                  <span className={`badge ${STAGE_BADGE[(approvedNow ?? emp.approval).stage] ?? 'bg-slate-100 text-slate-600'}`}>
+                    {(approvedNow ?? emp.approval).stageLabel}
                   </span>
                 )}
                 {emp.complete && emp.finalScore !== null && (
