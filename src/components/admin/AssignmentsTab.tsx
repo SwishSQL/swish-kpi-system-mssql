@@ -149,7 +149,11 @@ export default function AssignmentsTab() {
 
   function openUnassign(a: any) {
     const d = new Date();
-    const next = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    // A switched-off assignment still shows in the months before its end date;
+    // offer to cut it from the month it was last due in, which hides it there.
+    const next = !a.isActive && a.effectiveTo
+      ? new Date(Date.UTC(new Date(a.effectiveTo).getUTCFullYear(), new Date(a.effectiveTo).getUTCMonth(), 1))
+      : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
     setUnassignMonth(`${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`);
     setUnassignError('');
     setUnassigning(a);
@@ -709,7 +713,7 @@ export default function AssignmentsTab() {
                         Extend
                       </button>
                     )}
-                    {a.isActive && (
+                    {(a.isActive || a.effectiveTo) && (
                       <button
                         className="btn-secondary btn-xs mr-1"
                         title="Stop this being their KPI from a chosen month - earlier months keep it and its scores"
