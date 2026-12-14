@@ -35,6 +35,8 @@ export interface MonthCell {
   month: string;
   state: MonthState;
   score: number | null;
+  /** How many KPIs were due that month (0 = nothing applicable). */
+  due?: number;
 }
 
 export interface Member {
@@ -169,7 +171,7 @@ export async function computePerformance(ctx: Ctx, from: string, to: string) {
     for (const id of ids) {
       const due = byEmp.get(id) ?? [];
       const recorded = due.filter((a) => subMap.has(subKey(mk, a.id)));
-      let cell: MonthCell = { month: mk, state: 'NONE', score: null };
+      let cell: MonthCell = { month: mk, state: 'NONE', score: null, due: due.length };
       if (due.length > 0 && recorded.length > 0) {
         const complete = recorded.length === due.length;
         if (complete && approved.has(`${id}|${mk}`)) {
@@ -179,9 +181,9 @@ export async function computePerformance(ctx: Ctx, from: string, to: string) {
               return { score: s.calculatedScore, weight: configForMonth(a, s).weight };
             })
           );
-          cell = { month: mk, state: 'APPROVED', score: finalScore };
+          cell = { month: mk, state: 'APPROVED', score: finalScore, due: due.length };
         } else {
-          cell = { month: mk, state: 'PENDING', score: null };
+          cell = { month: mk, state: 'PENDING', score: null, due: due.length };
         }
       }
       cells.get(id)!.push(cell);

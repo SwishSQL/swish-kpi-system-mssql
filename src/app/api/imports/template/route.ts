@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
+import { pillarLabel, quarterKey } from '@/lib/companies';
+import { currentCompanyMap } from '@/lib/companyQueries';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +20,8 @@ const TEMPLATES = {
     'Direct Manager',
     'Date of Hiring',
     'Active',
+    'Company Code',
+    'Company Effective Quarter',
   ],
   kpi_library: [
     'KPI Code',
@@ -32,6 +36,7 @@ const TEMPLATES = {
     'Frequency',
     'Responsible Department',
     'Form of Submission',
+    'Strategic Pillar',
   ],
   assignments: [
     'Emp. ID',
@@ -49,7 +54,11 @@ const TEMPLATES = {
     'Target',
     'Threshold',
     'Form of Submission',
+    'Project Reference',
   ],
+  // Update-only sheets for the new fields (see /api/imports/bulk-update).
+  employee_company: ['Employee ID', 'Company Code', 'Effective Quarter'],
+  kpi_pillars: ['KPI Code', 'Strategic Pillar'],
 } as const;
 
 type TemplateType = keyof typeof TEMPLATES;
@@ -71,6 +80,8 @@ export const GET = wrap(async (req: NextRequest) => {
     employees: 'users.create',
     kpi_library: 'kpi_library.manage',
     assignments: 'kpi_assignments.manage',
+    employee_company: 'companies.manage',
+    kpi_pillars: 'kpi_library.manage',
   };
   requirePerm(ctx, OWNING_PERMISSION[type], 'imports.run');
 
@@ -88,6 +99,7 @@ export const GET = wrap(async (req: NextRequest) => {
         k.targetText || (k.defaultTarget ?? ''),
         k.defaultThreshold ?? '', k.defaultWeight ?? '',
         k.frequency, k.responsibleDepartmentText, k.formOfSubmission,
+        k.strategicPillar ? pillarLabel(k.strategicPillar) : '',
       ]);
     }
   }
@@ -104,11 +116,14 @@ export const GET = wrap(async (req: NextRequest) => {
         a.employee.dateOfHiring ? a.employee.dateOfHiring.toISOString().slice(0, 10) : '',
         a.employee.perspective ?? '',
         a.kpi.kpiCode, a.kpi.kpiName, a.kpi.varianceIndicator, a.kpi.matrixType,
-        a.weight, a.frequency, a.target, a.threshold, a.formOfSubmission,
+        a.weight, a.frequency, a.target, a.threshold, a.formOfSubmission, a.projectReference ?? '',
       ]);
     }
   }
   if (withData && type === 'employees') {
+    const cmap = await currentCompanyMap(quarterKey(new Date()));
+    const cos = new Map((await db.company.findMany()).map((c) => [c.id, c.code]));
+    const companyByProfile = new Map([...cmap].map(([pid, v]) => [pid, { code: cos.get(v.companyId) ?? '', quarter: v.effectiveQuarter }]));
     const profiles = await db.employeeProfile.findMany({
       where: { isActive: true },
       include: { department: true, user: { select: { email: true } } },
@@ -120,6 +135,7 @@ export const GET = wrap(async (req: NextRequest) => {
         p.position ?? '', p.directManagerEmployeeId ?? '',
         p.dateOfHiring ? p.dateOfHiring.toISOString().slice(0, 10) : '',
         p.isActive ? 'Yes' : 'No',
+        ...(() => { const c = companyByProfile.get(p.id); return c ? [c.code, c.quarter] : ['', '']; })(),
       ]);
     }
   }

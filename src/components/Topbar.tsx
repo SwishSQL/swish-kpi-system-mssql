@@ -29,6 +29,7 @@ export default function Topbar() {
   const TITLES: Record<string, string> = {
     '/': 'KPI Submissions',
     '/dashboard': 'Dashboard',
+    '/scorecard': 'Scorecard',
     '/admin': 'Administration',
   };
   const ADMIN_TITLES: Record<string, string> = {

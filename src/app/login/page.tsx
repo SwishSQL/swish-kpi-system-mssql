@@ -36,7 +36,7 @@ export default function LoginPage() {
       const res = await api<{ mustChangePassword: boolean }>('/api/auth/login', {
         body: { email, password },
       });
-      window.location.href = res.mustChangePassword ? '/change-password' : '/';
+      window.location.href = res.mustChangePassword ? '/change-password' : '/scorecard';
     } catch (err: any) {
       setError(err.message);
       setBusy(false);

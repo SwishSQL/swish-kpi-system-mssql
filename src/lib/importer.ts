@@ -4,6 +4,7 @@ import { db } from './db';
 import { hashPassword, normalizeEmail, isValidEmail } from './passwords';
 import { normalizeExcelValue, computeScore, performanceStatus, weightedScore, round2 } from './scoring';
 import { validateManagerAssignment } from './hierarchy';
+import { parsePillar, isQuarterKey, assignCompany, companyAt } from './companies';
 
 export type ImportType = 'departments' | 'employees' | 'kpi_library' | 'assignments' | 'submissions' | 'unknown';
 
@@ -40,6 +41,8 @@ export const FIELD_DEFS: Record<Exclude<ImportType, 'unknown'>, { field: string;
     { field: 'directManager', label: 'Direct Manager', required: false, synonyms: ['direct manager', 'line manager', 'manager', 'reports to', 'supervisor'] },
     { field: 'dateOfHiring', label: 'Date of Hiring', required: false, synonyms: ['date of hiring', 'hire date', 'hiring date', 'joining date', 'doh'] },
     { field: 'active', label: 'Active', required: false, synonyms: ['active', 'is active', 'status'] },
+    { field: 'company', label: 'Company Code', required: false, synonyms: ['company code', 'company'] },
+    { field: 'companyQuarter', label: 'Company Effective Quarter', required: false, synonyms: ['company effective quarter', 'effective quarter', 'company quarter'] },
   ],
   kpi_library: [
     { field: 'kpiCode', label: 'KPI Code', required: true, synonyms: ['kpi code', 'kpi_code', 'code'] },
@@ -54,6 +57,7 @@ export const FIELD_DEFS: Record<Exclude<ImportType, 'unknown'>, { field: string;
     { field: 'frequency', label: 'Frequency', required: false, synonyms: ['frequency', 'freq'] },
     { field: 'responsibleDept', label: 'Responsible Department', required: false, synonyms: ['responsible dept', 'responsible department', 'owner department'] },
     { field: 'formOfSubmission', label: 'Form of Submission', required: false, synonyms: ['form of submission', 'evidence', 'submission form'] },
+    { field: 'strategicPillar', label: 'Strategic Pillar', required: false, synonyms: ['strategic pillar', 'pillar'] },
   ],
   assignments: [
     { field: 'employeeId', label: 'Employee ID', required: true, synonyms: ['emp. id', 'emp id', 'employee id', 'empid', 'id'] },
@@ -71,6 +75,7 @@ export const FIELD_DEFS: Record<Exclude<ImportType, 'unknown'>, { field: string;
     { field: 'target', label: 'Target', required: true, synonyms: ['target', 'target (2026)', 'target (2025)', 'target 2026', 'target 2025'] },
     { field: 'threshold', label: 'Threshold', required: false, synonyms: ['threshold'] },
     { field: 'formOfSubmission', label: 'Form of Submission', required: false, synonyms: ['form of submission', 'evidence'] },
+    { field: 'projectReference', label: 'Project Reference', required: false, synonyms: ['project reference', 'project'] },
   ],
   submissions: [
     { field: 'period', label: 'Period (YYYY-MM)', required: true, synonyms: ['period', 'month', 'submission month'] },
@@ -451,7 +456,9 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
     i: number; employeeId: string; fullName: string; email: string | null;
     department: string; position: string; directManager: string;
     dateOfHiring: Date | null; active: boolean; passwordHash: string | null;
+    companyId: string | null; companyQuarter: string;
   }[] = [];
+  const companyByCode = new Map((await db.company.findMany()).map((c) => [c.code.toUpperCase(), c]));
 
   for (let i = 0; i < sheet.rows.length; i++) {
     const row = sheet.rows[i];
@@ -483,6 +490,18 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
       continue;
     }
 
+    // Company + effective quarter travel together; the company is never guessed.
+    const companyCode = asText(row[mapping.company]).toUpperCase();
+    const companyQuarter = asText(row[mapping.companyQuarter]).toUpperCase();
+    let companyId: string | null = null;
+    if (companyCode || companyQuarter) {
+      const c = companyByCode.get(companyCode);
+      if (!companyCode || !c) { errors.push({ row: i + 1, error: `Unknown Company Code "${companyCode}" for ${employeeId}.`, severity: 'error' }); continue; }
+      if (!c.isActive) { errors.push({ row: i + 1, error: `Company ${companyCode} is inactive (${employeeId}).`, severity: 'error' }); continue; }
+      if (!isQuarterKey(companyQuarter)) { errors.push({ row: i + 1, error: `Company Effective Quarter must look like 2026-Q4 (${employeeId}).`, severity: 'error' }); continue; }
+      companyId = c.id;
+    }
+
     prepared.push({
       i,
       employeeId,
@@ -493,6 +512,8 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
       directManager: asText(row[mapping.directManager]),
       dateOfHiring: asDate(row[mapping.dateOfHiring]),
       active: asBool(row[mapping.active], true),
+      companyId,
+      companyQuarter,
       // Initial temporary password = Employee ID (hashed immediately, must change on first login)
       passwordHash: email ? await hashPassword(employeeId) : null,
     });
@@ -610,6 +631,16 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
         });
         profileByEmployeeId.set(p.employeeId, created);
       }
+      if (p.companyId) {
+        const profId = profileByEmployeeId.get(p.employeeId)!.id;
+        const links = await tx.employeeCompany.findMany({ where: { employeeProfileId: profId } });
+        const current = companyAt(links, p.companyQuarter);
+        // Unchanged assignments are left alone so re-importing a sheet adds no history rows.
+        if (!current || current.companyId !== p.companyId) {
+          await assignCompany(tx, { employeeProfileId: profId, companyId: p.companyId, effectiveQuarter: p.companyQuarter, userId: null, note: 'Import' });
+          summary.companyAssigned = (summary.companyAssigned ?? 0) + 1;
+        }
+      }
       nameToId.set(norm(p.fullName), p.employeeId);
       valid++;
     }
@@ -718,6 +749,11 @@ export async function importKpiLibrary(sheet: SheetData, mapping: Record<string,
       }
     }
 
+    const pillarRaw = asText(row[mapping.strategicPillar]);
+    const pillar = parsePillar(pillarRaw);
+    if (pillarRaw && !pillar) { errors.push({ row: i + 1, error: `${kpiCode}: "${pillarRaw}" is not a Strategic Pillar (Grow Profitability, Operating System Maturity, Customer Experience).`, severity: 'error' }); continue; }
+    if (!pillar && !kpiIdByCode.get(kpiCode)) { errors.push({ row: i + 1, error: `${kpiCode}: Strategic Pillar is required for a new KPI.`, severity: 'error' }); continue; }
+
     const deptName = asText(row[mapping.responsibleDept]);
     const deptText = deptName === '-' ? '' : deptName;
 
@@ -738,6 +774,8 @@ export async function importKpiLibrary(sheet: SheetData, mapping: Record<string,
       frequency: asText(row[mapping.frequency]) || 'Monthly',
       responsibleDepartmentText: deptText,
       formOfSubmission: asText(row[mapping.formOfSubmission]),
+      // A blank pillar on an existing KPI keeps the one it has.
+      ...(pillar ? { strategicPillar: pillar } : {}),
     };
 
     deptByCode.set(kpiCode, { name: deptText, row: i + 1 });
@@ -823,7 +861,7 @@ export async function importAssignments(sheet: SheetData, mapping: Record<string
   // network round trip per row, which sheets of this size cannot afford.
   const [allProfiles, allKpis, allDepartments, existingAssignments] = await Promise.all([
     db.employeeProfile.findMany({ select: { id: true, employeeId: true, perspective: true } }),
-    db.kpi.findMany({ select: { id: true, kpiCode: true, varianceIndicator: true, matrix: true, frequency: true, formOfSubmission: true } }),
+    db.kpi.findMany({ select: { id: true, kpiCode: true, varianceIndicator: true, matrix: true, frequency: true, formOfSubmission: true, strategicPillar: true } }),
     db.department.findMany({ select: { id: true, name: true } }),
     db.kpiAssignment.findMany({
       where: { year: opts.year, isActive: true },
@@ -963,7 +1001,7 @@ export async function importAssignments(sheet: SheetData, mapping: Record<string
             frequency: asText(row[mapping.frequency]) || 'Monthly',
             formOfSubmission: asText(row[mapping.formOfSubmission]),
           },
-          select: { id: true, kpiCode: true, varianceIndicator: true, matrix: true, frequency: true, formOfSubmission: true },
+          select: { id: true, kpiCode: true, varianceIndicator: true, matrix: true, frequency: true, formOfSubmission: true, strategicPillar: true },
         });
         kpi = created;
         kpiByCode.set(kpiCode, created);
@@ -983,9 +1021,16 @@ export async function importAssignments(sheet: SheetData, mapping: Record<string
       }
       if (matrix && !kpi.matrix) kpiMatrixFixes.set(kpi.id, matrix);
 
+      const projectRef = asText(row[mapping.projectReference]);
+      if (projectRef && kpi.strategicPillar !== 'OPERATING_SYSTEM_MATURITY') {
+        errors.push({ row: i + 1, error: `${kpiCode}: a Project Reference is only for Operating System Maturity KPIs.`, severity: 'error' });
+        continue;
+      }
+
       const key = `${employee.id}|${kpi.id}`;
       const existingId = assignmentByKey.get(key);
       const data = {
+        ...(projectRef ? { projectReference: projectRef.slice(0, 300) } : {}),
         target,
         threshold,
         weight,

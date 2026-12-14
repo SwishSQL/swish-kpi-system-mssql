@@ -87,6 +87,7 @@ export default function Sidebar() {
 
       {/* Main nav */}
       <nav className="px-3 space-y-1">
+        {mainLink('/scorecard', 'Scorecard', I.dashboard)}
         {mainLink('/', 'Submissions', I.submissions)}
         {mainLink('/dashboard', 'Dashboard', I.dashboard)}
       </nav>

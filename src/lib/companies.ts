@@ -70,7 +70,7 @@ export function companyAt<T extends CompanyLink>(links: T[], quarter: string): T
  */
 export async function assignCompany(
   tx: Prisma.TransactionClient,
-  args: { employeeProfileId: string; companyId: string; effectiveQuarter: string; userId: string; note?: string }
+  args: { employeeProfileId: string; companyId: string; effectiveQuarter: string; userId: string | null; note?: string }
 ) {
   const existing = await tx.employeeCompany.findUnique({
     where: { employeeProfileId_effectiveQuarter: { employeeProfileId: args.employeeProfileId, effectiveQuarter: args.effectiveQuarter } },

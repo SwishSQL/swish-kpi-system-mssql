@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
+import BulkUpdates from '@/components/admin/BulkUpdates';
 
 const TYPES = [
   ['skip', 'Skip this sheet'],
@@ -95,6 +96,7 @@ export default function ImportTab() {
 
   return (
     <div className="space-y-4">
+      <BulkUpdates />
       {/* Step 1: upload */}
       <div className="card p-4">
         <h3 className="text-sm font-bold text-slate-700 mb-2">Step 1 — Upload workbook</h3>
