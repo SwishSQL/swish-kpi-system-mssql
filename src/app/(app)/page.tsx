@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { pillarLabel } from '@/lib/companies';
 import { useApp } from '@/components/AppContext';
 import { api, fmt, monthKeyNow } from '@/lib/clientApi';
 import { AllRemindersDialog, DepartmentReminderDialog, fmtWhen } from '@/components/ReminderDialogs';
@@ -1439,6 +1440,14 @@ function EmployeeCard({
                         <DetailsButton open={vm.isOpen} onClick={() => toggle(row.assignmentId)} />
                       </div>
                       <div className="text-[15px] font-semibold text-slate-800 leading-snug mt-1">{row.kpi.name}</div>
+                      {(row.kpi.strategicPillar || row.projectReference) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {row.kpi.strategicPillar && (
+                            <span className="badge bg-slate-100 text-slate-600">{pillarLabel(row.kpi.strategicPillar)}</span>
+                          )}
+                          {row.projectReference && <span className="text-blue-600">Project: {row.projectReference}</span>}
+                        </div>
+                      )}
                       <div className="text-[12px] text-slate-500 mt-0.5">
                         Target <b className="text-slate-700">{fmt(row.target)}</b> · Weight{' '}
                         <b className="text-slate-700">{fmt(row.weight)}%</b> ·{' '}

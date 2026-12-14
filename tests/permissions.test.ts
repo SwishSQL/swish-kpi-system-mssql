@@ -7,10 +7,11 @@ import {
 } from '@/lib/permissions';
 
 describe('role defaults', () => {
-  it('super admin and admin hold every permission', () => {
+  it('super admin holds every permission; admin holds all except the confidential finance ones', () => {
     for (const code of ALL_PERMISSION_CODES) {
       expect(DEFAULT_ROLE_PERMISSIONS.SUPER_ADMIN).toContain(code);
-      expect(DEFAULT_ROLE_PERMISSIONS.ADMIN).toContain(code);
+      if (code.startsWith('finance.')) expect(DEFAULT_ROLE_PERMISSIONS.ADMIN).not.toContain(code);
+      else expect(DEFAULT_ROLE_PERMISSIONS.ADMIN).toContain(code);
     }
   });
   it('employee sees and submits only their own data', () => {

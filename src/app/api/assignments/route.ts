@@ -7,6 +7,8 @@ import { round2 } from '@/lib/scoring';
 import { createAssignment } from '@/lib/assignmentCreate';
 import { loadTeamScope } from '@/lib/teamScope';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
+import { currentCompanyMap } from '@/lib/companyQueries';
+import { quarterKey, pillarLabel } from '@/lib/companies';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,6 +64,22 @@ export const GET = wrap(async (req: NextRequest) => {
     );
   }
 
+  // The company is never typed on an assignment: it is the employee's own, as
+  // of now. The pillar is the KPI's. Both are read here, never stored twice.
+  const companyList = await db.company.findMany({ select: { id: true, name: true, code: true } });
+  const companyById = new Map(companyList.map((c) => [c.id, c]));
+  const currentCompany = await currentCompanyMap(quarterKey(new Date()));
+
+  // How each employee's active weight splits across the three pillars.
+  const pillarsByEmployee = new Map<string, Record<string, number>>();
+  for (const a of assignments) {
+    if (!a.isActive) continue;
+    const mix = pillarsByEmployee.get(a.employeeProfileId) ?? {};
+    const key = a.kpi.strategicPillar ?? 'NONE';
+    mix[key] = round2((mix[key] ?? 0) + a.weight);
+    pillarsByEmployee.set(a.employeeProfileId, mix);
+  }
+
   // A department head's edit is applied immediately but flagged until
   // Compliance reviews it - see EditRequest in schema.prisma.
   const pendingEdits = await db.editRequest.findMany({
@@ -84,6 +102,12 @@ export const GET = wrap(async (req: NextRequest) => {
       kpiName: a.kpi.kpiName,
       varianceIndicator: a.kpi.varianceIndicator,
       kpiApprovalStatus: a.kpi.approvalStatus,
+      strategicPillar: a.kpi.strategicPillar,
+      strategicPillarLabel: pillarLabel(a.kpi.strategicPillar),
+      companyId: currentCompany.get(a.employeeProfileId)?.companyId ?? null,
+      companyName: companyById.get(currentCompany.get(a.employeeProfileId)?.companyId ?? '')?.name ?? null,
+      projectReference: a.projectReference,
+      employeePillarWeights: pillarsByEmployee.get(a.employeeProfileId) ?? {},
       target: a.target,
       threshold: a.threshold,
       weight: a.weight,
@@ -114,6 +138,8 @@ const createSchema = z.object({
   // a KPI needed for one month only is from/to inside that same month.
   effectiveFrom: z.string().optional(),
   effectiveTo: z.string().optional(),
+  // Optional, Operating System Maturity KPIs only.
+  projectReference: z.string().max(300).nullable().optional(),
 });
 
 /**

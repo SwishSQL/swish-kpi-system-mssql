@@ -213,6 +213,9 @@ model KpiAssignment {
   formOfSubmission  String   @default("")
   effectiveFrom     DateTime
   effectiveTo       DateTime?
+  // Which project this person owns under an Operating System Maturity KPI -
+  // different employees can carry different projects under the same KPI.
+  projectReference  String?
   isActive          Boolean  @default(true)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -523,6 +526,7 @@ model Company {
   updatedAt       DateTime @updatedAt
 
   employees EmployeeCompany[]
+  finance   CompanyFinance[]
 }
 
 // Which company an employee belongs to, from a given quarter. One row per
@@ -549,4 +553,48 @@ model SystemSetting {
   key       String   @id
   value     String   @db.NVarChar(Max)
   updatedAt DateTime @updatedAt
+}
+
+// One company's Sales and EBITDA for one month. Amounts are confidential: they
+// are only ever returned to holders of finance.view, everyone else gets
+// percentages computed from PUBLISHED rows. A published row that is edited
+// goes back to DRAFT, which withdraws its percentage until it is published again.
+model CompanyFinance {
+  id               String    @id @default(cuid())
+  companyId        String
+  company          Company   @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  // "YYYY-MM"
+  month            String
+  salesTarget      Float?
+  salesActual      Float?
+  ebitdaTarget     Float?
+  ebitdaActual     Float?
+  evidence         String?
+  note             String?
+  // DRAFT | SUBMITTED | PUBLISHED | REJECTED
+  status           String    @default("DRAFT")
+  enteredByUserId  String?
+  reviewedByUserId String?
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  events CompanyFinanceEvent[]
+
+  @@unique([companyId, month])
+  @@index([month])
+}
+
+// Every save, submission, return, publication - with the amounts as they were.
+model CompanyFinanceEvent {
+  id        String         @id @default(cuid())
+  financeId String
+  finance   CompanyFinance @relation(fields: [financeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  action    String
+  byUserId  String?
+  note      String?
+  snapshot  String?
+  createdAt DateTime       @default(now())
+
+  @@index([financeId])
 }

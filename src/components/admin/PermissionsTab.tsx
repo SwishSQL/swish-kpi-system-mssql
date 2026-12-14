@@ -22,6 +22,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   reports: 'Reports',
   approvals: 'Approvals',
   periods: 'Periods',
+  finance: 'Company Financials',
+  companies: 'Companies',
   audit_logs: 'Audit Log',
   permissions: 'Permissions',
   settings: 'Settings',

@@ -21,6 +21,9 @@ export const PERMISSIONS: PermissionDef[] = [
   { code: 'departments.manage', name: 'Manage departments', description: 'Create/edit departments and department managers' },
   { code: 'companies.view', name: 'View companies', description: 'View the companies of the group and which employees belong to each' },
   { code: 'companies.manage', name: 'Manage companies', description: 'Create and edit companies and assign employees to them' },
+  { code: 'finance.view', name: 'View company financials', description: 'See the confidential Sales and EBITDA amounts of the companies' },
+  { code: 'finance.enter', name: 'Enter company financials', description: 'Enter monthly Sales and EBITDA targets and actuals and submit them for approval' },
+  { code: 'finance.approve', name: 'Approve company financials', description: 'Approve and publish, or return, submitted monthly company financials' },
   { code: 'hierarchy.view', name: 'View hierarchy', description: 'View the reporting hierarchy' },
   { code: 'hierarchy.manage', name: 'Manage hierarchy', description: 'Change reporting relationships' },
   { code: 'kpi_library.view', name: 'View KPI library', description: 'View KPI definitions' },
@@ -61,7 +64,8 @@ const EMPLOYEE_BASE = [
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<SystemRole, string[]> = {
   SUPER_ADMIN: ALL_PERMISSION_CODES,
-  ADMIN: ALL_PERMISSION_CODES.filter((c) => c !== 'permissions.manage').concat(['permissions.manage']),
+  // Financial amounts are confidential: Admin does not get finance.* unless granted on the Permissions page.
+  ADMIN: ALL_PERMISSION_CODES.filter((c) => !c.startsWith('finance.')),
   COMPLIANCE_SPECIALIST: [
     ...EMPLOYEE_BASE,
     'users.view',

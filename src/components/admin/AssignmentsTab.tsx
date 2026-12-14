@@ -5,6 +5,41 @@ import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
 import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
+import { PILLARS, pillarLabel } from '@/lib/companies';
+
+const PILLAR_STYLE: Record<string, string> = {
+  GROW_PROFITABILITY: 'bg-emerald-100 text-emerald-700',
+  OPERATING_SYSTEM_MATURITY: 'bg-blue-100 text-blue-700',
+  CUSTOMER_EXPERIENCE: 'bg-violet-100 text-violet-700',
+};
+const PILLAR_SHORT: Record<string, string> = {
+  GROW_PROFITABILITY: 'Grow',
+  OPERATING_SYSTEM_MATURITY: 'OSM',
+  CUSTOMER_EXPERIENCE: 'CX',
+  NONE: 'Not classified',
+};
+const PILLAR_BAR: Record<string, string> = {
+  GROW_PROFITABILITY: 'bg-emerald-500',
+  OPERATING_SYSTEM_MATURITY: 'bg-blue-500',
+  CUSTOMER_EXPERIENCE: 'bg-violet-500',
+  NONE: 'bg-slate-300',
+};
+
+/** The employee's weight split across the pillars, as a bar and a line of text. */
+function PillarMix({ mix }: { mix: Record<string, number> }) {
+  const keys = ['GROW_PROFITABILITY', 'OPERATING_SYSTEM_MATURITY', 'CUSTOMER_EXPERIENCE', 'NONE'].filter((k) => (mix[k] ?? 0) > 0);
+  const total = keys.reduce((s, k) => s + mix[k], 0);
+  if (!total) return null;
+  const text = keys.map((k) => `${PILLAR_SHORT[k]} ${fmt(mix[k])}%`).join(' · ');
+  return (
+    <div className="mt-1 w-28" title={text}>
+      <div className="flex h-1.5 rounded-full overflow-hidden bg-slate-100">
+        {keys.map((k) => <div key={k} className={PILLAR_BAR[k]} style={{ width: `${(mix[k] / total) * 100}%` }} />)}
+      </div>
+      <div className="text-[10px] text-slate-400 leading-tight mt-0.5">{text}</div>
+    </div>
+  );
+}
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -61,7 +96,11 @@ export default function AssignmentsTab() {
   // each entry carries that KPI's own target/threshold/weight, since weights
   // have to add up to 100 across the employee and differ per KPI.
   const [employeeId, setEmployeeId] = useState('');
-  const [picked, setPicked] = useState<Record<string, { target: string; threshold: string; weight: string }>>({});
+  const [picked, setPicked] = useState<Record<string, { target: string; threshold: string; weight: string; projectReference?: string }>>({});
+  // '' = all, 'none' = not classified / not assigned, otherwise a code or id.
+  const [pillarFilter, setPillarFilter] = useState('');
+  const [companyFilter, setCompanyFilter] = useState('');
+  const [companies, setCompanies] = useState<any[]>([]);
   const [pickerQ, setPickerQ] = useState('');
   const [frequency, setFrequency] = useState(''); // '' = keep each KPI's own
   // Which months the KPI is due in, as 1-12. '' = the whole year, which is how
@@ -220,6 +259,20 @@ export default function AssignmentsTab() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    api('/api/companies').then((r) => setCompanies(r.companies)).catch(() => {});
+  }, []);
+
+  const shownRows = useMemo(
+    () =>
+      rows.filter((a) => {
+        if (pillarFilter === 'none' ? !!a.strategicPillar : pillarFilter && a.strategicPillar !== pillarFilter) return false;
+        if (companyFilter === 'none' ? !!a.companyId : companyFilter && a.companyId !== companyFilter) return false;
+        return true;
+      }),
+    [rows, pillarFilter, companyFilter]
+  );
+
   const kpiById = useMemo(() => new Map(kpis.map((k) => [k.id, k])), [kpis]);
   const deptName = departments.find((d: any) => d.id === deptFilter)?.name ?? '';
 
@@ -304,6 +357,9 @@ export default function AssignmentsTab() {
         const base = {
           employeeId: employeeId.trim(),
           kpiId: id,
+          ...(k?.strategicPillar === 'OPERATING_SYSTEM_MATURITY' && v.projectReference?.trim()
+            ? { projectReference: v.projectReference.trim() }
+            : {}),
           target: Number(v.target),
           threshold: Number(v.threshold || v.target),
           weight: Number(v.weight),
@@ -411,7 +467,14 @@ export default function AssignmentsTab() {
     try {
       await api(`/api/assignments/${edit.id}`, {
         method: 'PATCH',
-        body: { target: Number(edit.target), threshold: Number(edit.threshold), weight: Number(edit.weight) },
+        body: {
+          target: Number(edit.target),
+          threshold: Number(edit.threshold),
+          weight: Number(edit.weight),
+          ...((edit.projectReference ?? '') !== (edit.originalProjectReference ?? '')
+            ? { projectReference: (edit.projectReference ?? '').trim() || null }
+            : {}),
+        },
       });
       setEdit(null);
       load();
@@ -441,6 +504,18 @@ export default function AssignmentsTab() {
           {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
         <input className="input flex-1 min-w-[160px] sm:flex-none sm:w-56" placeholder="Search employee…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <select className="input" value={pillarFilter} onChange={(e) => setPillarFilter(e.target.value)}>
+          <option value="">All pillars</option>
+          {PILLARS.map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+          <option value="none">Not classified</option>
+        </select>
+        {companies.length > 0 && (
+          <select className="input" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
+            <option value="">All companies</option>
+            <option value="none">Company Not Assigned</option>
+            {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
         <div className="hidden sm:block flex-1" />
         {canManage &&
           (can('imports.run') && can('kpi_assignments.manage') ? (
@@ -591,6 +666,20 @@ export default function AssignmentsTab() {
                     <div key={id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                       <span className="font-mono text-[11px] text-slate-400 w-16 shrink-0">{k?.kpiCode}</span>
                       <span className="text-[13px] truncate flex-1 min-w-[140px]">{k?.kpiName}</span>
+                      {k?.strategicPillar ? (
+                        <span className={`badge ${PILLAR_STYLE[k.strategicPillar] ?? ''}`}>{pillarLabel(k.strategicPillar)}</span>
+                      ) : (
+                        <span className="badge bg-slate-100 text-slate-500">Not classified</span>
+                      )}
+                      {k?.strategicPillar === 'OPERATING_SYSTEM_MATURITY' && (
+                        <label className="text-[11px] text-slate-500">
+                          Project
+                          <input
+                            className="input w-40 ml-1" maxLength={300} placeholder="optional"
+                            value={v.projectReference ?? ''} onChange={(e) => set({ projectReference: e.target.value })}
+                          />
+                        </label>
+                      )}
                       <label className="text-[11px] text-slate-500">
                         Target *
                         <input
@@ -645,6 +734,8 @@ export default function AssignmentsTab() {
               <th className="table-th">Employee</th>
               <th className="table-th">Dept</th>
               <th className="table-th">KPI</th>
+              <th className="table-th">Pillar</th>
+              {companies.length > 0 && <th className="table-th">Company</th>}
               <th className="table-th">Var</th>
               <th className="table-th">Target</th>
               <th className="table-th">Thresh.</th>
@@ -658,7 +749,7 @@ export default function AssignmentsTab() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((a) => (
+            {shownRows.map((a) => (
               <tr key={a.id} className="border-t border-slate-100">
                 <td className="table-td">
                   <div className="font-medium">{a.employeeName}</div>
@@ -671,7 +762,20 @@ export default function AssignmentsTab() {
                     <span className="badge bg-amber-100 text-amber-700 ml-1.5">Awaiting approval</span>
                   )}
                   <div className="text-xs text-slate-500 truncate" title={a.kpiName}>{a.kpiName}</div>
+                  {a.projectReference && <div className="text-[11px] text-blue-600 truncate" title={a.projectReference}>Project: {a.projectReference}</div>}
                 </td>
+                <td className="table-td text-xs whitespace-nowrap">
+                  {a.strategicPillar ? (
+                    <span className={`badge ${PILLAR_STYLE[a.strategicPillar] ?? ''}`}>{a.strategicPillarLabel}</span>
+                  ) : (
+                    <span className="text-slate-400">Not classified</span>
+                  )}
+                </td>
+                {companies.length > 0 && (
+                  <td className="table-td text-xs">
+                    {a.companyName ?? <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>}
+                  </td>
+                )}
                 <td className="table-td">{a.varianceIndicator === 'U' ? '↑U' : '↓D'}</td>
                 <td className="table-td">{fmt(a.target)}</td>
                 <td className="table-td">{fmt(a.threshold)}</td>
@@ -680,6 +784,7 @@ export default function AssignmentsTab() {
                   <span className={`badge ${Math.abs(a.employeeWeightTotal - 100) < 0.001 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
                     {fmt(a.employeeWeightTotal)}%
                   </span>
+                  <PillarMix mix={a.employeePillarWeights ?? {}} />
                 </td>
                 <td className="table-td text-xs">{a.frequency}</td>
                 <td className="table-td text-xs whitespace-nowrap">{monthRange(a)}</td>
@@ -703,7 +808,7 @@ export default function AssignmentsTab() {
                 )}
                 {canManage && (
                   <td className="table-td whitespace-nowrap">
-                    <button className="btn-secondary btn-xs mr-1" onClick={() => { setEditError(''); setEdit({ ...a }); }}>Edit</button>
+                    <button className="btn-secondary btn-xs mr-1" onClick={() => { setEditError(''); setEdit({ ...a, originalProjectReference: a.projectReference ?? '', projectReference: a.projectReference ?? '' }); }}>Edit</button>
                     {a.isActive && a.effectiveTo && (
                       <button
                         className="btn-secondary btn-xs mr-1"
@@ -753,6 +858,15 @@ export default function AssignmentsTab() {
             <div><label className="label">Target</label><input className="input w-full" type="number" step="any" value={edit.target} onChange={(e) => setEdit({ ...edit, target: e.target.value })} /></div>
             <div><label className="label">Threshold</label><input className="input w-full" type="number" step="any" value={edit.threshold} onChange={(e) => setEdit({ ...edit, threshold: e.target.value })} /></div>
             <div><label className="label">Weight %</label><input className="input w-full" type="number" step="any" value={edit.weight} onChange={(e) => setEdit({ ...edit, weight: e.target.value })} /></div>
+            {edit.strategicPillar === 'OPERATING_SYSTEM_MATURITY' && (
+              <div>
+                <label className="label">Project reference</label>
+                <input className="input w-full" maxLength={300} placeholder="The project this person owns under this KPI" value={edit.projectReference ?? ''} onChange={(e) => setEdit({ ...edit, projectReference: e.target.value })} />
+              </div>
+            )}
+            <p className="text-[11px] text-slate-400">
+              Pillar: {pillarLabel(edit.strategicPillar)}{edit.companyName ? ` · Company: ${edit.companyName}` : ''} - both come from the KPI Library and the employee, and cannot be set here.
+            </p>
             {editError && (
               <div role="alert" className="rounded-md bg-red-50 border border-red-200 text-red-700 text-[13px] px-3 py-2">
                 <b>Not saved.</b> {editError}

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
+import { assertProjectReferenceAllowed } from '@/lib/projectReference';
 import { round2 } from '@/lib/scoring';
 import { rescoreOpenSubmissions, defaultEffectiveTo } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
@@ -19,6 +20,8 @@ const patchSchema = z.object({
   formOfSubmission: z.string().max(500).optional(),
   effectiveTo: z.string().nullable().optional(),
   isActive: z.boolean().optional(),
+  // Blank clears it. Operating System Maturity KPIs only.
+  projectReference: z.string().max(300).nullable().optional(),
 });
 
 /**
@@ -141,6 +144,9 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
     });
   }
 
+  const projectReference =
+    body.projectReference === undefined ? undefined : assertProjectReferenceAllowed(assignment.kpi, body.projectReference);
+
   const newTarget = body.target ?? assignment.target;
   const newThreshold = body.threshold ?? assignment.threshold;
   const newWeight = body.weight ?? assignment.weight;
@@ -162,6 +168,7 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         formOfSubmission: body.formOfSubmission,
         effectiveTo,
         isActive: body.isActive,
+        projectReference,
       },
     });
 

@@ -4,6 +4,7 @@ import { logAudit } from './audit';
 import { defaultEffectiveFrom } from './submissions';
 import { assertWeightWithinLimit } from './weights';
 import { mayManageEmployee, mayUseKpi, TeamScope } from './teamScope';
+import { assertProjectReferenceAllowed } from './projectReference';
 
 export interface AssignmentInput {
   employeeId: string;
@@ -16,6 +17,8 @@ export interface AssignmentInput {
   formOfSubmission?: string;
   effectiveFrom?: string;
   effectiveTo?: string;
+  // Only for Operating System Maturity KPIs.
+  projectReference?: string | null;
 }
 
 /**
@@ -82,6 +85,8 @@ export async function createAssignment(
     );
   }
 
+  const projectReference = assertProjectReferenceAllowed(kpi, body.projectReference);
+
   // One person's weights may not add up to more than 100% in any month.
   await assertWeightWithinLimit(
     employee.id,
@@ -103,6 +108,7 @@ export async function createAssignment(
       formOfSubmission: body.formOfSubmission || kpi.formOfSubmission,
       effectiveFrom: newFrom,
       effectiveTo: newTo,
+      projectReference,
     },
   });
   // Anyone short of full rights is proposing: the assignment is live, but
