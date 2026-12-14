@@ -7,6 +7,7 @@ import { logAudit } from '@/lib/audit';
 import { createKpiWithNextCode } from '@/lib/kpiCode';
 import { notifyUsers, userIdsWithPermission } from '@/lib/notify';
 import { loadTeamScope } from '@/lib/teamScope';
+import { PILLAR_CODES } from '@/lib/companies';
 
 export const dynamic = 'force-dynamic';
 
@@ -84,6 +85,7 @@ export const GET = wrap(async (req: NextRequest) => {
       responsibleDepartmentText: k.responsibleDepartmentText,
       responsibleDepartmentName: k.responsibleDepartment?.name ?? null,
       formOfSubmission: k.formOfSubmission,
+      strategicPillar: k.strategicPillar,
       isActive: k.isActive,
       assignmentCount: k._count.assignments,
       approvalStatus: k.approvalStatus,
@@ -118,6 +120,10 @@ const kpiSchema = z.object({
   frequency: z.string().max(50).optional(),
   responsibleDepartmentId: z.string().nullable().optional(),
   formOfSubmission: z.string().max(500).optional(),
+  // Every new KPI belongs to exactly one of the three strategic pillars.
+  strategicPillar: z.enum(PILLAR_CODES as [string, ...string[]], {
+    errorMap: () => ({ message: 'Strategic Pillar is required.' }),
+  }),
 });
 
 /**
@@ -160,6 +166,7 @@ export const POST = wrap(async (req: NextRequest) => {
     frequency: body.frequency ?? 'Monthly',
     responsibleDepartmentId: body.responsibleDepartmentId ?? null,
     formOfSubmission: body.formOfSubmission ?? '',
+    strategicPillar: body.strategicPillar,
     approvalStatus: canPropose ? 'PENDING' : 'APPROVED',
     createdByUserId: ctx.user.id,
   });

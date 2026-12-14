@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
+import { quarterKey, quarterLabel, isQuarterKey } from '@/lib/companies';
 
 const ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPLIANCE_SPECIALIST', 'HR_ADMIN', 'EMPLOYEE'];
 
@@ -15,6 +16,12 @@ export default function UsersTab() {
   const [deptFilter, setDeptFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  // '' = all, 'none' = Company Not Assigned, otherwise a company id.
+  const [companyFilter, setCompanyFilter] = useState('');
+  const [companies, setCompanies] = useState<any[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<{ companyId: string; quarter: string; busy: boolean; error: string } | null>(null);
+  const [history, setHistory] = useState<{ user: any; rows: any[] | null } | null>(null);
   const [msg, setMsg] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [showNoAccount, setShowNoAccount] = useState(false);
@@ -37,6 +44,7 @@ export default function UsersTab() {
   const [form, setForm] = useState({
     employeeId: '', fullName: '', email: '', systemRole: 'EMPLOYEE',
     departmentId: '', position: '', directManagerEmployeeId: '', temporaryPassword: '',
+    companyId: '', companyEffectiveQuarter: quarterKey(new Date()),
   });
 
   const load = useCallback(() => {
@@ -53,6 +61,11 @@ export default function UsersTab() {
     return () => clearTimeout(t);
   }, [load]);
 
+  useEffect(() => {
+    api('/api/companies').then((r) => setCompanies(r.companies)).catch(() => {});
+  }, []);
+  const activeCompanies = useMemo(() => companies.filter((c) => c.isActive), [companies]);
+
   // Filtering client-side keeps every control instant on a list this size,
   // and the search term is the only part the server needs to see.
   const users = useMemo(
@@ -60,15 +73,52 @@ export default function UsersTab() {
       allUsers.filter((u) => {
         if (deptFilter && (u.departmentId ?? '') !== deptFilter) return false;
         if (roleFilter && u.systemRole !== roleFilter) return false;
+        if (companyFilter === 'none' ? !!u.companyId : companyFilter && u.companyId !== companyFilter) return false;
         if (statusFilter === 'active' && !u.isActive) return false;
         if (statusFilter === 'inactive' && u.isActive) return false;
         if (statusFilter === 'temp_password' && !u.mustChangePassword) return false;
         if (statusFilter === 'never_logged_in' && u.lastLoginAt) return false;
         return true;
       }),
-    [allUsers, deptFilter, roleFilter, statusFilter]
+    [allUsers, deptFilter, roleFilter, statusFilter, companyFilter]
   );
-  const activeFilters = [deptFilter, roleFilter, statusFilter].filter(Boolean).length;
+  const activeFilters = [deptFilter, roleFilter, statusFilter, companyFilter].filter(Boolean).length;
+
+  const toggleSel = (id: string) =>
+    setSelected((p) => {
+      const n = new Set(p);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  async function openHistory(u: any) {
+    setHistory({ user: u, rows: null });
+    try {
+      const r = await api(`/api/companies/history?employeeId=${encodeURIComponent(u.employeeId)}`);
+      setHistory({ user: u, rows: r.history });
+    } catch (err: any) {
+      setHistory(null);
+      setMsg(err.message);
+    }
+  }
+
+  async function runBulk() {
+    if (!bulk) return;
+    if (!bulk.companyId) { setBulk({ ...bulk, error: 'Pick a company.' }); return; }
+    if (!isQuarterKey(bulk.quarter)) { setBulk({ ...bulk, error: 'Quarter must look like 2027-Q1.' }); return; }
+    setBulk({ ...bulk, busy: true, error: '' });
+    try {
+      const ids = users.filter((u) => selected.has(u.id)).map((u) => u.employeeId);
+      const r = await api('/api/companies/assign', { body: { employeeIds: ids, companyId: bulk.companyId, effectiveQuarter: bulk.quarter } });
+      setMsg(`✔ ${r.changed} employee${r.changed === 1 ? '' : 's'} assigned from ${quarterLabel(bulk.quarter)}${r.unchanged ? `, ${r.unchanged} already there` : ''}${r.unknown?.length ? `, ${r.unknown.length} not found` : ''}.`);
+      setBulk(null);
+      setSelected(new Set());
+      load();
+    } catch (err: any) {
+      setBulk({ ...bulk, busy: false, error: err.message });
+    }
+  }
 
   async function createUser(e: React.FormEvent) {
     e.preventDefault();
@@ -81,12 +131,14 @@ export default function UsersTab() {
           position: form.position || null,
           directManagerEmployeeId: form.directManagerEmployeeId || null,
           temporaryPassword: form.temporaryPassword || null,
+          companyId: form.companyId || null,
+          companyEffectiveQuarter: form.companyId ? form.companyEffectiveQuarter : null,
         },
       });
       setMsg(`✔ User created. ${res.note}`);
       setShowCreate(false);
       setPrefilledFor(null);
-      setForm({ employeeId: '', fullName: '', email: '', systemRole: 'EMPLOYEE', departmentId: '', position: '', directManagerEmployeeId: '', temporaryPassword: '' });
+      setForm({ employeeId: '', fullName: '', email: '', systemRole: 'EMPLOYEE', departmentId: '', position: '', directManagerEmployeeId: '', temporaryPassword: '', companyId: '', companyEffectiveQuarter: quarterKey(new Date()) });
       load();
     } catch (err: any) {
       setMsg(err.message);
@@ -137,6 +189,10 @@ export default function UsersTab() {
     if (editing.systemRole !== before.systemRole) body.systemRole = editing.systemRole;
     if ((editing.departmentId || '') !== (before.departmentId || '')) body.departmentId = editing.departmentId || null;
     if ((editing.position || '').trim() !== (before.position || '')) body.position = editing.position?.trim() || null;
+    if (editing.companyId && (editing.companyId !== before.companyId || editing.companyEffectiveQuarter !== before.companyEffectiveQuarter)) {
+      body.companyId = editing.companyId;
+      body.companyEffectiveQuarter = editing.companyEffectiveQuarter;
+    }
 
     if (Object.keys(body).length === 0) {
       setEditing(null);
@@ -166,7 +222,11 @@ export default function UsersTab() {
               systemRole: u.systemRole,
               departmentId: u.departmentId ?? '',
               position: u.position ?? '',
+              companyId: u.companyId ?? '',
+              companyEffectiveQuarter: u.companyEffectiveQuarter ?? quarterKey(new Date()),
               original: {
+                companyId: u.companyId ?? '',
+                companyEffectiveQuarter: u.companyEffectiveQuarter ?? quarterKey(new Date()),
                 fullName: u.fullName,
                 email: u.email,
                 systemRole: u.systemRole,
@@ -198,6 +258,13 @@ export default function UsersTab() {
           <option value="">All departments</option>
           {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
+        {companies.length > 0 && (
+          <select className="input !text-[13px]" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
+            <option value="">All companies</option>
+            <option value="none">Company Not Assigned</option>
+            {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
         <select className="input !text-[13px]" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
           <option value="">All roles</option>
           {ROLES.map((r) => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
@@ -210,7 +277,7 @@ export default function UsersTab() {
           <option value="never_logged_in">Never logged in</option>
         </select>
         {activeFilters > 0 && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setRoleFilter(''); setStatusFilter(''); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setRoleFilter(''); setStatusFilter(''); setCompanyFilter(''); }}>
             Clear
           </button>
         )}
@@ -266,6 +333,7 @@ export default function UsersTab() {
                           systemRole: 'EMPLOYEE', departmentId: e.departmentId ?? '',
                           position: e.position ?? '', directManagerEmployeeId: e.directManagerEmployeeId ?? '',
                           temporaryPassword: '',
+                          companyId: e.companyId ?? '', companyEffectiveQuarter: quarterKey(new Date()),
                         });
                         setShowCreate(true);
                         setPrefilledFor(e.fullName);
@@ -310,6 +378,17 @@ export default function UsersTab() {
               {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
+          <div>
+            <label className="label">Company {activeCompanies.length > 0 ? '*' : ''}</label>
+            <select className="input w-full" required={activeCompanies.length > 0} value={form.companyId} onChange={(e) => setForm({ ...form, companyId: e.target.value })}>
+              <option value="">{activeCompanies.length ? 'Select a company' : 'No companies registered yet'}</option>
+              {activeCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="label">Company effective quarter {form.companyId ? '*' : ''}</label>
+            <input className="input w-full" placeholder="2027-Q1" required={!!form.companyId} value={form.companyEffectiveQuarter} onChange={(e) => setForm({ ...form, companyEffectiveQuarter: e.target.value.toUpperCase() })} />
+          </div>
           <div><label className="label">Position</label><input className="input w-full" value={form.position} onChange={(e) => setForm({ ...form, position: e.target.value })} /></div>
           <div><label className="label">Direct Manager (Employee ID)</label><input className="input w-full" value={form.directManagerEmployeeId} onChange={(e) => setForm({ ...form, directManagerEmployeeId: e.target.value })} /></div>
           <div><label className="label">Temporary password (blank = Employee ID)</label><input className="input w-full" value={form.temporaryPassword} onChange={(e) => setForm({ ...form, temporaryPassword: e.target.value })} /></div>
@@ -334,6 +413,9 @@ export default function UsersTab() {
             <div className="mt-2">
               <div className="field"><span className="field-label">Email</span><span className="field-value truncate">{u.email}</span></div>
               <div className="field"><span className="field-label">Department</span><span className="field-value">{u.department ?? '—'}</span></div>
+              {companies.length > 0 && (
+                <div className="field"><span className="field-label">Company</span><span className="field-value">{u.companyName ?? <span className="text-amber-600">Company Not Assigned</span>}</span></div>
+              )}
               <div className="field">
                 <span className="field-label">Role</span>
                 <span className="field-value">
@@ -352,16 +434,35 @@ export default function UsersTab() {
         {users.length === 0 && <div className="card p-8 text-center text-sm text-slate-400">No users found.</div>}
       </div>
 
+      {selected.size > 0 && can('companies.manage') && (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] bg-brand-50 border border-brand-100 rounded-md px-3 py-2">
+          <b>{selected.size}</b> selected
+          <button className="btn-primary btn-xs" onClick={() => setBulk({ companyId: '', quarter: quarterKey(new Date()), busy: false, error: '' })}>Assign to company…</button>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => setSelected(new Set())}>Clear selection</button>
+        </div>
+      )}
+
       {/* Desktop table */}
       <div className="hidden md:block card table-scroll">
         <table className="w-full min-w-[900px]">
           <thead className="bg-slate-50">
             <tr>
+              {can('companies.manage') && companies.length > 0 && (
+                <th className="table-th w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown"
+                    checked={users.length > 0 && users.every((u) => selected.has(u.id))}
+                    onChange={(e) => setSelected(e.target.checked ? new Set(users.map((u) => u.id)) : new Set())}
+                  />
+                </th>
+              )}
               <th className="table-th">Employee ID</th>
               <th className="table-th">Name</th>
               <th className="table-th">Email</th>
               <th className="table-th">Role</th>
               <th className="table-th">Department</th>
+              {companies.length > 0 && <th className="table-th">Company</th>}
               <th className="table-th">Status</th>
               <th className="table-th">Last Login</th>
               <th className="table-th">Actions</th>
@@ -370,6 +471,9 @@ export default function UsersTab() {
           <tbody>
             {users.map((u) => (
               <tr key={u.id} className="border-t border-slate-100">
+                {can('companies.manage') && companies.length > 0 && (
+                  <td className="table-td w-8"><input type="checkbox" aria-label={`Select ${u.fullName}`} checked={selected.has(u.id)} onChange={() => toggleSel(u.id)} /></td>
+                )}
                 <td className="table-td font-mono text-xs">{u.employeeId}</td>
                 <td className="table-td font-medium">{u.fullName}</td>
                 <td className="table-td text-xs">{u.email}</td>
@@ -381,6 +485,15 @@ export default function UsersTab() {
                   ) : u.systemRole.replace(/_/g, ' ')}
                 </td>
                 <td className="table-td text-xs">{u.department ?? '—'}</td>
+                {companies.length > 0 && (
+                  <td className="table-td text-xs">
+                    {u.companyName ? (
+                      <span title={u.companyEffectiveQuarter ? `From ${quarterLabel(u.companyEffectiveQuarter)}` : ''}>{u.companyName}</span>
+                    ) : (
+                      <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>
+                    )}
+                  </td>
+                )}
                 <td className="table-td">{statusBadges(u)}</td>
                 <td className="table-td text-xs">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleDateString() : 'Never'}</td>
                 <td className="table-td whitespace-nowrap space-x-1">{actions(u)}</td>
@@ -389,6 +502,64 @@ export default function UsersTab() {
           </tbody>
         </table>
       </div>
+
+      {bulk && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => !bulk.busy && setBulk(null)}>
+          <div className="card w-full sm:max-w-md p-5 space-y-3 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">Assign {selected.size} employee{selected.size === 1 ? '' : 's'} to a company</h3>
+            <div>
+              <label className="label">Company *</label>
+              <select className="input w-full" value={bulk.companyId} onChange={(e) => setBulk({ ...bulk, companyId: e.target.value })}>
+                <option value="">Select a company</option>
+                {activeCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label">Effective quarter *</label>
+              <input className="input w-full" placeholder="2027-Q1" value={bulk.quarter} onChange={(e) => setBulk({ ...bulk, quarter: e.target.value.toUpperCase() })} />
+            </div>
+            <p className="text-[11.5px] text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+              Applies from that quarter on. Anyone already in another company is transferred; earlier quarters keep their
+              old company. Every change is recorded in the Audit Log.
+            </p>
+            {bulk.error && <div className="rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">{bulk.error}</div>}
+            <div className="flex gap-2 justify-end">
+              <button className="btn-secondary" disabled={bulk.busy} onClick={() => setBulk(null)}>Cancel</button>
+              <button className="btn-primary" disabled={bulk.busy} onClick={runBulk}>{bulk.busy ? 'Working…' : 'Assign'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {history && (
+        <div className="fixed inset-0 bg-black/40 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setHistory(null)}>
+          <div className="card w-full sm:max-w-lg p-5 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">Company history - {history.user.fullName}</h3>
+            <div className="mt-3 border border-slate-200 rounded-md overflow-auto max-h-[50vh]">
+              {history.rows === null ? (
+                <div className="p-6 text-center text-sm text-slate-400">Loading…</div>
+              ) : history.rows.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-400">No company has been assigned yet.</div>
+              ) : (
+                <table className="w-full">
+                  <thead className="bg-slate-50"><tr><th className="table-th">From</th><th className="table-th">Company</th><th className="table-th">Changed by</th><th className="table-th">On</th></tr></thead>
+                  <tbody>
+                    {history.rows.map((r: any, i: number) => (
+                      <tr key={i} className="border-t border-slate-100">
+                        <td className="table-td text-xs">{quarterLabel(r.effectiveQuarter)}</td>
+                        <td className="table-td text-xs">{r.companyName}</td>
+                        <td className="table-td text-xs text-slate-500">{r.changedBy ?? '—'}</td>
+                        <td className="table-td text-xs text-slate-500">{new Date(r.changedAt).toLocaleDateString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="flex justify-end mt-3"><button className="btn-secondary" onClick={() => setHistory(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
 
       {editing && (
         <div
@@ -435,6 +606,25 @@ export default function UsersTab() {
                 <label className="label">Position</label>
                 <input className="input w-full" value={editing.position} onChange={(e) => setEditing({ ...editing, position: e.target.value })} />
               </div>
+              {can('companies.manage') && activeCompanies.length > 0 && (
+                <>
+                  <div>
+                    <label className="label">Company</label>
+                    <select className="input w-full" value={editing.companyId} onChange={(e) => setEditing({ ...editing, companyId: e.target.value })}>
+                      <option value="">{editing.original.companyId ? '—' : 'Company Not Assigned'}</option>
+                      {activeCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="label">Effective quarter</label>
+                    <input className="input w-full" placeholder="2027-Q1" value={editing.companyEffectiveQuarter} onChange={(e) => setEditing({ ...editing, companyEffectiveQuarter: e.target.value.toUpperCase() })} />
+                  </div>
+                  <p className="sm:col-span-2 text-[11px] text-slate-400 -mt-1">
+                    A change applies from that quarter on. Earlier quarters keep the company they had, so past scorecards do not move.
+                    <button type="button" className="text-brand-600 hover:underline ml-1" onClick={() => openHistory({ employeeId: editing.employeeId, fullName: editing.fullName })}>View company history</button>
+                  </p>
+                </>
+              )}
             </div>
 
             <p className="text-[11px] text-slate-400 mt-3">

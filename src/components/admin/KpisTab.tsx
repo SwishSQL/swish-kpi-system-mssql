@@ -1,17 +1,24 @@
 'use client';
 
+import { PILLARS, pillarLabel } from '@/lib/companies';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
 import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
 
+const PILLAR_STYLE: Record<string, string> = {
+  GROW_PROFITABILITY: 'bg-emerald-100 text-emerald-700',
+  OPERATING_SYSTEM_MATURITY: 'bg-blue-100 text-blue-700',
+  CUSTOMER_EXPERIENCE: 'bg-violet-100 text-violet-700',
+};
+
 const MATRIX_LABEL: Record<string, string> = { UNIT: 'Unit', TIME: 'Time', PERCENTAGE: 'Percentage' };
 
 const EMPTY = {
   kpiCode: '', kpiName: '', description: '', calculationMethod: '', varianceIndicator: 'U',
   matrixType: 'UNIT', defaultTarget: '', targetText: '', defaultThreshold: '', defaultWeight: '', frequency: 'Monthly',
-  responsibleDepartmentId: '', formOfSubmission: '',
+  responsibleDepartmentId: '', formOfSubmission: '', strategicPillar: '',
 };
 
 /** The form's text boxes as the API wants them: numbers as numbers, blanks as null. */
@@ -22,6 +29,9 @@ function toPayload(f: any) {
     defaultThreshold: f.defaultThreshold === '' || f.defaultThreshold == null ? null : Number(f.defaultThreshold),
     defaultWeight: f.defaultWeight === '' || f.defaultWeight == null ? null : Number(f.defaultWeight),
     responsibleDepartmentId: f.responsibleDepartmentId || null,
+    // Left out when empty: a create then fails with "Strategic Pillar is
+    // required", and an edit of a still-unclassified KPI leaves it alone.
+    strategicPillar: f.strategicPillar || undefined,
   };
 }
 
@@ -42,6 +52,12 @@ export default function KpisTab() {
   const [varFilter, setVarFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
   const [approvalFilter, setApprovalFilter] = useState('');
+  // '' = all, 'none' = not classified yet, otherwise a pillar code.
+  const [pillarFilter, setPillarFilter] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [bulkPillar, setBulkPillar] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [byCode, setByCode] = useState<{ text: string; preview: any; busy: boolean; error: string } | null>(null);
   const [msg, setMsg] = useState('');
   const [form, setForm] = useState<any>(null); // null = closed, {id?} = editing/creating
   // A save error has to appear INSIDE the dialog: the page-level message sits
@@ -107,6 +123,7 @@ export default function KpisTab() {
       if (statusFilter === 'inactive' && k.isActive) return false;
       if (statusFilter === 'unassigned' && k.assignmentCount > 0) return false;
       if (approvalFilter && k.approvalStatus !== approvalFilter) return false;
+      if (pillarFilter === 'none' ? !!k.strategicPillar : pillarFilter && k.strategicPillar !== pillarFilter) return false;
       return true;
     });
     // Whoever can act on a pending KPI - approving it, or waiting to hear back
@@ -117,9 +134,10 @@ export default function KpisTab() {
       return [...filtered].sort((a, b) => rank(a) - rank(b));
     }
     return filtered;
-  }, [allRows, deptFilter, freqFilter, varFilter, statusFilter, approvalFilter, canApprove, canPropose]);
+  }, [allRows, deptFilter, freqFilter, varFilter, statusFilter, approvalFilter, pillarFilter, canApprove, canPropose]);
+  const unclassifiedCount = allRows.filter((k) => !k.strategicPillar).length;
   const activeFilters =
-    [deptFilter, freqFilter, varFilter, approvalFilter].filter(Boolean).length +
+    [deptFilter, freqFilter, varFilter, approvalFilter, pillarFilter].filter(Boolean).length +
     (statusFilter !== 'active' ? 1 : 0);
   const pendingCount = allRows.filter((k) => k.approvalStatus === 'PENDING').length;
 
@@ -181,6 +199,56 @@ export default function KpisTab() {
       setFormError(err.message || 'The server did not accept this change.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  function parseLines(text: string) {
+    return text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const parts = l.split(/[\t,;]/).map((p) => p.trim());
+        return { kpiCode: parts[0], strategicPillar: parts.slice(1).join(' ').trim() };
+      })
+      .filter((i) => !/^kpi\s*code$/i.test(i.kpiCode));
+  }
+
+  async function classifyPicked() {
+    if (!bulkPillar || picked.size === 0) return;
+    const items = allRows.filter((k) => picked.has(k.id)).map((k) => ({ kpiCode: k.kpiCode, strategicPillar: bulkPillar }));
+    if (!confirm(`Classify ${items.length} KPI${items.length === 1 ? '' : 's'} as "${pillarLabel(bulkPillar)}"?\n\nNothing else changes: assignments, results and scores stay as they are, and each change is recorded in the Audit Log.`)) return;
+    setBulkBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/kpis/classify', { body: { items, dryRun: false } });
+      setMsg(`✔ ${r.applied} KPI${r.applied === 1 ? '' : 's'} classified as ${pillarLabel(bulkPillar)}${r.unchanged.length ? `, ${r.unchanged.length} already were` : ''}.`);
+      setPicked(new Set());
+      setBulkPillar('');
+      load();
+    } catch (err: any) {
+      setMsg(err.message);
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function runByCode(apply: boolean) {
+    if (!byCode) return;
+    const items = parseLines(byCode.text);
+    if (items.length === 0) { setByCode({ ...byCode, error: 'Paste one KPI per line: code, then pillar.' }); return; }
+    setByCode({ ...byCode, busy: true, error: '' });
+    try {
+      const r = await api('/api/kpis/classify', { body: { items, dryRun: !apply } });
+      if (apply) {
+        setMsg(`✔ ${r.applied} KPI${r.applied === 1 ? '' : 's'} classified.`);
+        setByCode(null);
+        load();
+      } else {
+        setByCode({ ...byCode, busy: false, error: '', preview: r });
+      }
+    } catch (err: any) {
+      setByCode({ ...byCode, busy: false, error: err.message });
     }
   }
 
@@ -270,8 +338,13 @@ export default function KpisTab() {
             <option value="REJECTED">Rejected</option>
           </select>
         )}
+        <select className="input !text-[13px]" value={pillarFilter} onChange={(e) => setPillarFilter(e.target.value)}>
+          <option value="">Any strategic pillar</option>
+          {PILLARS.map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+          <option value="none">Not classified{unclassifiedCount > 0 ? ` (${unclassifiedCount})` : ''}</option>
+        </select>
         {activeFilters > 0 && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setFreqFilter(''); setVarFilter(''); setStatusFilter('active'); setApprovalFilter(''); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setFreqFilter(''); setVarFilter(''); setStatusFilter('active'); setApprovalFilter(''); setPillarFilter(''); }}>
             Clear
           </button>
         )}
@@ -281,6 +354,9 @@ export default function KpisTab() {
           <BulkUpload type="kpi_library" label="KPI Library" onDone={load} />
         ) : (
           canPropose && <TeamBulkUpload type="kpis" onDone={load} />
+        )}
+        {canManage && (
+          <button className="btn-secondary" onClick={() => setByCode({ text: '', preview: null, busy: false, error: '' })}>Classify by code…</button>
         )}
         {(canManage || canPropose) && (
           <button
@@ -407,6 +483,19 @@ export default function KpisTab() {
             </select>
           </div>
           <div><label className="label">Form of Submission</label><input className="input w-full" value={form.formOfSubmission} onChange={(e) => setForm({ ...form, formOfSubmission: e.target.value })} /></div>
+          <div>
+            <label className="label">Strategic Pillar {form.id && form.strategicPillar === '' ? '' : '*'}</label>
+            <select
+              className="input w-full"
+              required={!form.id}
+              disabled={!!form.id && !canManage}
+              value={form.strategicPillar}
+              onChange={(e) => setForm({ ...form, strategicPillar: e.target.value })}
+            >
+              <option value="">{form.id ? 'Not classified' : 'Select a pillar'}</option>
+              {PILLARS.map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+            </select>
+          </div>
           {formError && (
             <div
               role="alert"
@@ -425,12 +514,81 @@ export default function KpisTab() {
         </div>
       )}
 
+      {canManage && picked.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] bg-brand-50 border border-brand-100 rounded-md px-3 py-2">
+          <b>{picked.size}</b> selected - classify as
+          <select className="input !text-[13px]" value={bulkPillar} onChange={(e) => setBulkPillar(e.target.value)}>
+            <option value="">Select a pillar</option>
+            {PILLARS.map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+          </select>
+          <button className="btn-primary btn-xs" disabled={!bulkPillar || bulkBusy} onClick={classifyPicked}>{bulkBusy ? 'Working…' : 'Apply'}</button>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => setPicked(new Set())}>Clear selection</button>
+        </div>
+      )}
+
+      {byCode && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => !byCode.busy && setByCode(null)}>
+          <div className="card w-full sm:max-w-2xl p-5 rounded-b-none sm:rounded-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800">Classify existing KPIs by code</h3>
+            <p className="text-[12.5px] text-slate-500 mt-1">
+              One KPI per line - its code, then the pillar (Grow Profitability, Operating System Maturity or Customer
+              Experience). Comma, semicolon or tab between them, so a copy from Excel works. Nothing is created or
+              renumbered; assignments and scores stay as they are.
+            </p>
+            <textarea
+              className="input w-full mt-3 font-mono text-[12.5px] h-44"
+              placeholder={'KPI001, Grow Profitability\nKPI002, Customer Experience'}
+              value={byCode.text}
+              onChange={(e) => setByCode({ ...byCode, text: e.target.value, preview: null })}
+            />
+            {byCode.preview && (
+              <div className="mt-3 text-[12.5px] space-y-1.5">
+                <div className="text-slate-700"><b>{byCode.preview.wouldChange.length}</b> would change, <b>{byCode.preview.unchanged.length}</b> already set.</div>
+                {byCode.preview.unknownCodes.length > 0 && <div className="text-red-600">Unknown codes (skipped): {byCode.preview.unknownCodes.join(', ')}</div>}
+                {byCode.preview.invalidPillar.length > 0 && <div className="text-red-600">Pillar not recognised: {byCode.preview.invalidPillar.map((i: any) => `${i.kpiCode} ("${i.value}")`).join(', ')}</div>}
+                {byCode.preview.conflicting.length > 0 && <div className="text-red-600">Listed twice with different pillars (skipped): {byCode.preview.conflicting.join(', ')}</div>}
+                {byCode.preview.wouldChange.length > 0 && (
+                  <div className="max-h-36 overflow-auto border border-slate-200 rounded-md">
+                    <table className="w-full"><tbody>
+                      {byCode.preview.wouldChange.map((c: any) => (
+                        <tr key={c.kpiCode} className="border-t first:border-t-0 border-slate-100">
+                          <td className="table-td font-mono text-xs">{c.kpiCode}</td>
+                          <td className="table-td text-xs text-slate-500">{c.from}</td>
+                          <td className="table-td text-xs">→ {c.to}</td>
+                        </tr>
+                      ))}
+                    </tbody></table>
+                  </div>
+                )}
+              </div>
+            )}
+            {byCode.error && <div className="mt-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">{byCode.error}</div>}
+            <div className="flex gap-2 justify-end mt-4">
+              <button className="btn-secondary" disabled={byCode.busy} onClick={() => setByCode(null)}>Close</button>
+              <button className="btn-secondary" disabled={byCode.busy || !byCode.text.trim()} onClick={() => runByCode(false)}>{byCode.busy ? 'Working…' : 'Preview'}</button>
+              <button className="btn-primary" disabled={byCode.busy || !byCode.preview || byCode.preview.wouldChange.length === 0} onClick={() => runByCode(true)}>Apply {byCode.preview ? byCode.preview.wouldChange.length : ''}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="card table-scroll">
         <table className="w-full min-w-[950px]">
           <thead className="bg-slate-50">
             <tr>
+              {canManage && (
+                <th className="table-th w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown"
+                    checked={rows.length > 0 && rows.every((k) => picked.has(k.id))}
+                    onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((k) => k.id)) : new Set())}
+                  />
+                </th>
+              )}
               <th className="table-th">Code</th>
               <th className="table-th">Name</th>
+              <th className="table-th">Pillar</th>
               <th className="table-th">Var</th>
               <th className="table-th">Target</th>
               <th className="table-th">Thresh.</th>
@@ -448,8 +606,25 @@ export default function KpisTab() {
           <tbody>
             {rows.map((k) => (
               <tr key={k.id} className="border-t border-slate-100">
+                {canManage && (
+                  <td className="table-td w-8">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${k.kpiCode}`}
+                      checked={picked.has(k.id)}
+                      onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(k.id)) n.delete(k.id); else n.add(k.id); return n; })}
+                    />
+                  </td>
+                )}
                 <td className="table-td font-mono text-xs">{k.kpiCode}</td>
                 <td className="table-td max-w-[280px] truncate" title={k.kpiName}>{k.kpiName}</td>
+                <td className="table-td text-xs whitespace-nowrap">
+                  {k.strategicPillar ? (
+                    <span className={`badge ${PILLAR_STYLE[k.strategicPillar] ?? 'bg-slate-100 text-slate-600'}`}>{pillarLabel(k.strategicPillar)}</span>
+                  ) : (
+                    <span className="text-slate-400">Not classified</span>
+                  )}
+                </td>
                 <td className="table-td">{k.varianceIndicator === 'U' ? '↑U' : '↓D'}</td>
                 <td className="table-td text-xs max-w-[190px]">
                   {/* The library states many targets as prose; show it as written. */}
@@ -526,6 +701,7 @@ export default function KpisTab() {
                             defaultWeight: k.defaultWeight ?? '', frequency: k.frequency,
                             responsibleDepartmentId: k.responsibleDepartmentId ?? '',
                             formOfSubmission: k.formOfSubmission,
+                            strategicPillar: k.strategicPillar ?? '',
                           };
                           setFormOriginal(opened);
                           setForm(opened);

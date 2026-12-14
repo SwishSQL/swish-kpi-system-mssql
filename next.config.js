@@ -3,6 +3,8 @@ const nextConfig = {
   reactStrictMode: true,
   experimental: {
     serverComponentsExternalPackages: ['bcryptjs', 'xlsx'],
+    // Lets src/instrumentation.ts apply pending database migrations at start-up.
+    instrumentationHook: true,
   },
   headers: async () => [
     {

@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
+import { PILLAR_CODES } from '@/lib/companies';
 
 // Fields a department head may edit for their own department's KPI. Moving a
 // KPI to a different department or (de)activating it stays manage-only - those
@@ -37,6 +38,9 @@ const patchSchema = z.object({
   frequency: z.string().max(50).optional(),
   responsibleDepartmentId: z.string().nullable().optional(),
   formOfSubmission: z.string().max(500).optional(),
+  // Classifying or reclassifying is a library-administration action (it is not
+  // in the department-head list), and is audited with the old and new pillar.
+  strategicPillar: z.enum(PILLAR_CODES as [string, ...string[]]).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -177,6 +181,7 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         kpiName: kpi.kpiName,
         varianceIndicator: kpi.varianceIndicator,
         matrixType: kpi.matrixType,
+        strategicPillar: kpi.strategicPillar,
         isActive: kpi.isActive,
       },
       newValues: { ...body, editRequestId },

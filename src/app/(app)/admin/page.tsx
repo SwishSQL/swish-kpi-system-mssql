@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { useApp } from '@/components/AppContext';
 import UsersTab from '@/components/admin/UsersTab';
 import DepartmentsTab from '@/components/admin/DepartmentsTab';
+import CompaniesTab from '@/components/admin/CompaniesTab';
 import HierarchyTab from '@/components/admin/HierarchyTab';
 import KpisTab from '@/components/admin/KpisTab';
 import AssignmentsTab from '@/components/admin/AssignmentsTab';
@@ -19,6 +20,7 @@ export default function AdminPage() {
     () =>
       [
         { key: 'users', show: can('users.view'), el: <UsersTab /> },
+        { key: 'companies', show: can('companies.view'), el: <CompaniesTab /> },
         { key: 'departments', show: can('departments.view'), el: <DepartmentsTab /> },
         { key: 'hierarchy', show: can('hierarchy.view') || can('hierarchy.view_department'), el: <HierarchyTab /> },
         { key: 'kpis', show: can('kpi_library.view'), el: <KpisTab /> },

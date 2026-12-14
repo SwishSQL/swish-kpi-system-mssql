@@ -6,6 +6,7 @@ import { normalizeEmail, isValidEmail } from '@/lib/passwords';
 import { manageableRoles, SystemRole } from '@/lib/permissions';
 import { logAudit } from '@/lib/audit';
 import { revokeAllSessions } from '@/lib/auth';
+import { assignCompany, isQuarterKey } from '@/lib/companies';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +17,10 @@ const patchSchema = z.object({
   isActive: z.boolean().optional(),
   departmentId: z.string().nullable().optional(),
   position: z.string().max(200).nullable().optional(),
+  // A company change always names the quarter it starts in; earlier quarters
+  // keep their company (a transfer never rewrites history).
+  companyId: z.string().optional(),
+  companyEffectiveQuarter: z.string().optional(),
 });
 
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
@@ -36,6 +41,16 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   }
   if (body.fullName || body.email || body.departmentId !== undefined || body.position !== undefined) {
     requirePerm(ctx, 'users.update');
+  }
+  let newCompany: { id: string; code: string; name: string } | null = null;
+  if (body.companyId !== undefined) {
+    requirePerm(ctx, 'companies.manage');
+    if (!body.companyEffectiveQuarter || !isQuarterKey(body.companyEffectiveQuarter)) {
+      throw new ApiError(400, 'Company effective quarter is required, like 2027-Q1.');
+    }
+    if (!target.employeeProfile) throw new ApiError(400, 'This user has no employee profile to assign a company to.');
+    newCompany = await db.company.findFirst({ where: { id: body.companyId, isActive: true }, select: { id: true, code: true, name: true } });
+    if (!newCompany) throw new ApiError(400, 'Pick an active company.');
   }
   if (body.systemRole) {
     requirePerm(ctx, 'users.update');
@@ -72,6 +87,26 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
           isActive: body.isActive,
         },
       });
+    }
+    if (newCompany && target.employeeProfile) {
+      const res = await assignCompany(tx, {
+        employeeProfileId: target.employeeProfile.id,
+        companyId: newCompany.id,
+        effectiveQuarter: body.companyEffectiveQuarter as string,
+        userId: ctx.user.id,
+      });
+      if (res.changed) {
+        await logAudit(tx, {
+          userId: ctx.user.id,
+          action: 'EMPLOYEE_COMPANY_CHANGED',
+          entityType: 'EmployeeProfile',
+          entityId: target.employeeProfile.id,
+          oldValues: { companyId: res.previousCompanyId },
+          newValues: { companyId: newCompany.id, companyCode: newCompany.code, effectiveQuarter: body.companyEffectiveQuarter, employeeId: target.employeeId },
+          ipAddress: ctx.ip,
+          userAgent: ctx.ua,
+        });
+      }
     }
     await logAudit(tx, {
       userId: ctx.user.id,

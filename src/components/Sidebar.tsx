@@ -35,6 +35,7 @@ export default function Sidebar() {
 
   const adminItems = [
     { key: 'users', label: 'Users', icon: I.users, show: can('users.view') },
+    { key: 'companies', label: 'Companies', icon: I.departments, show: can('companies.view') },
     { key: 'departments', label: 'Departments', icon: I.departments, show: can('departments.view') },
     { key: 'hierarchy', label: 'Hierarchy', icon: I.hierarchy, show: can('hierarchy.view') || can('hierarchy.view_department') },
     { key: 'kpis', label: 'KPI Library', icon: I.kpis, show: can('kpi_library.view') },
