@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from './db';
 import { rollupStage, Stage } from './approvals';
+import { queueMenaitechSync } from './menaitech';
 
 type Tx = Prisma.TransactionClient;
 
@@ -23,6 +24,9 @@ export async function refreshMonthStage(
   employeeProfileId: string,
   submissionMonth: string
 ): Promise<Stage | null> {
+  // Every route that moves a KPI through approval passes through here, so this
+  // is the one hook that keeps Menaitech in step (delayed until after commit).
+  queueMenaitechSync(employeeProfileId, submissionMonth);
   const approval = await tx.submissionApproval.findUnique({
     where: { employeeProfileId_submissionMonth: { employeeProfileId, submissionMonth } },
   });

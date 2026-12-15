@@ -9,6 +9,7 @@ import { rescoreOpenSubmissions, endOnDeactivation } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
 import { assertWeightWithinLimit } from '@/lib/weights';
 import { loadTeamScope, mayManageEmployee } from '@/lib/teamScope';
+import { queueMenaitechSyncForAssignments } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
 
@@ -275,6 +276,16 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
       userAgent: ctx.ua,
     });
   });
+
+  // Months approved without a saved weight/target score from the assignment,
+  // so an edit here changes them - re-push those months to Menaitech.
+  if (
+    (body.weight !== undefined && body.weight !== assignment.weight) ||
+    (body.target !== undefined && body.target !== assignment.target) ||
+    (body.threshold !== undefined && body.threshold !== assignment.threshold)
+  ) {
+    await queueMenaitechSyncForAssignments([assignment.id]);
+  }
 
   if (editRequestId) {
     const approvers = await complianceUserIds();

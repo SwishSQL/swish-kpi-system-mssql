@@ -24,6 +24,7 @@
     "@types/pg": "^8.23.1",
     "bcryptjs": "^2.4.3",
     "jsonwebtoken": "^9.0.2",
+    "mssql": "^11.0.3",
     "next": "^14.2.5",
     "nodemailer": "^7.0.13",
     "pg": "^8.23.0",
@@ -38,6 +39,7 @@
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
     "@types/jsonwebtoken": "^9.0.7",
+    "@types/mssql": "^12.3.2",
     "@types/node": "^20.14.10",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^18.3.3",

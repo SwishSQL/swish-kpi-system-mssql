@@ -6,6 +6,7 @@ import { canAccessProfile } from '@/lib/access';
 import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { authorityOver, monthKey, monthWithinWindow, STAGE_LABEL, Stage } from '@/lib/approvals';
+import { queueMenaitechSync } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
 
@@ -117,6 +118,8 @@ export const POST = wrap(async (req: NextRequest) => {
       userAgent: ctx.ua,
     });
   });
+
+  queueMenaitechSync(profile.id, body.month);
 
   return NextResponse.json({
     ok: true,

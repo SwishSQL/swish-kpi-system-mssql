@@ -5,6 +5,7 @@ import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { notifyUsers } from '@/lib/notify';
 import { rescoreOpenSubmissions } from '@/lib/submissions';
+import { queueMenaitechSyncForAssignments } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,6 +72,8 @@ export const POST = wrap(async (req: NextRequest, { params }: { params: { id: st
         userAgent: ctx.ua,
       });
     });
+    // The reverted weight/target applies to months approved without one saved.
+    await queueMenaitechSyncForAssignments([assignment.id]);
   } else if (editRequest.entityType === 'Kpi') {
     const kpi = await db.kpi.findUnique({ where: { id: editRequest.entityId } });
     if (!kpi) throw new ApiError(404, 'The KPI this edit applied to no longer exists.');
