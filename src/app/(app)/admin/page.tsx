@@ -13,9 +13,10 @@ import PeriodsTab from '@/components/admin/PeriodsTab';
 import PermissionsTab from '@/components/admin/PermissionsTab';
 import ImportTab from '@/components/admin/ImportTab';
 import AuditTab from '@/components/admin/AuditTab';
+import MenaitechTab from '@/components/admin/MenaitechTab';
 
 export default function AdminPage() {
-  const { can, adminTab } = useApp();
+  const { me, can, adminTab } = useApp();
 
   const tabs = useMemo(
     () =>
@@ -31,8 +32,10 @@ export default function AdminPage() {
         { key: 'permissions', show: can('permissions.manage'), el: <PermissionsTab /> },
         { key: 'import', show: can('imports.run'), el: <ImportTab /> },
         { key: 'audit', show: can('audit_logs.view'), el: <AuditTab /> },
+        // Display only; the API behind it re-checks the email on every call.
+        { key: 'menaitech', show: !!me?.canMenaitechSync, el: <MenaitechTab /> },
       ].filter((t) => t.show),
-    [can]
+    [can, me]
   );
 
   if (tabs.length === 0) {

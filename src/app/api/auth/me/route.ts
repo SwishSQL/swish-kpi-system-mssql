@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { wrap, getCtx } from '@/lib/api';
+import { isMenaitechAdmin } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,6 +26,8 @@ export const GET = wrap(async (req: NextRequest) => {
       : null,
     permissions: [...ctx.perms],
     hasReports: ctx.hasReports,
+    // Display only - the Menaitech API checks the email itself on every call.
+    canMenaitechSync: isMenaitechAdmin(ctx.user.email),
     managedDepartmentIds: ctx.managedDepartmentIds,
     canSwitchDepartments:
       ctx.perms.has('submissions.view_all') ||

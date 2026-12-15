@@ -5,6 +5,7 @@ import { hashPassword, normalizeEmail, isValidEmail } from './passwords';
 import { normalizeExcelValue, computeScore, performanceStatus, weightedScore, round2 } from './scoring';
 import { validateManagerAssignment } from './hierarchy';
 import { parsePillar, isQuarterKey, assignCompany, companyAt } from './companies';
+import { queueMenaitechSyncForAssignments, queueMenaitechSyncMany } from './menaitech';
 
 export type ImportType = 'departments' | 'employees' | 'kpi_library' | 'assignments' | 'submissions' | 'unknown';
 
@@ -1086,6 +1087,8 @@ export async function importAssignments(sheet: SheetData, mapping: Record<string
       await tx.kpiAssignment.update({ where: { id: u.id }, data: u.data });
     }
   }, { timeout: 900000 });
+  // Updated weights/targets reach months approved without them saved.
+  await queueMenaitechSyncForAssignments(assignmentsToUpdate.map((u) => u.id));
 
   return { total: sheet.rows.length, valid, failed: errors.filter((e) => e.severity === 'error').length, errors, summary };
 }
@@ -1095,6 +1098,8 @@ export async function importSubmissions(sheet: SheetData, mapping: Record<string
   let valid = 0;
   const summary: Record<string, number> = { created: 0, updated: 0, periodsCreated: 0 };
   const now = new Date();
+  // Employee-months whose results this import wrote - re-pushed to Menaitech after commit.
+  const touched = new Map<string, { employeeProfileId: string; month: string }>();
 
   const [allProfiles, allKpis, allAssignments, allPeriods, existingSubs] = await Promise.all([
     db.employeeProfile.findMany({ select: { id: true, employeeId: true } }),
@@ -1205,9 +1210,11 @@ export async function importSubmissions(sheet: SheetData, mapping: Record<string
         });
         summary.created++;
       }
+      touched.set(`${employee.id}|${monthKey}`, { employeeProfileId: employee.id, month: monthKey });
       valid++;
     }
   }, { timeout: 600000 });
+  queueMenaitechSyncMany(Array.from(touched.values()));
 
   return { total: sheet.rows.length, valid, failed: errors.filter((e) => e.severity === 'error').length, errors, summary };
 }
