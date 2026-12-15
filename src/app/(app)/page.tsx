@@ -72,7 +72,7 @@ function previewScore(row: any, actualStr: string): { score: number; perf: strin
 }
 
 export default function SubmissionsPage() {
-  const { month, setMonth, departmentId, q, refreshKey, refresh, pendingPrevMonth } = useApp();
+  const { month, setMonth, departmentId, q, setQ, refreshKey, refresh, pendingPrevMonth } = useApp();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
@@ -107,6 +107,10 @@ export default function SubmissionsPage() {
       const p = new URLSearchParams(window.location.search);
       const m = p.get('month');
       const emp = p.get('employee');
+      // ?q= fills the top search box - the KPI Library links here with a KPI
+      // code or an employee ID so only the people concerned are listed.
+      const search = p.get('q');
+      if (search) setQ(search);
       if (m && /^\d{4}-\d{2}$/.test(m)) setMonth(m);
       if (emp) {
         focusHandled.current = false;
@@ -116,7 +120,7 @@ export default function SubmissionsPage() {
     read();
     window.addEventListener('popstate', read);
     return () => window.removeEventListener('popstate', read);
-  }, [setMonth]);
+  }, [setMonth, setQ]);
 
   const toggleEmployee = useCallback((id: string) => {
     setOpenIds((prev) => {

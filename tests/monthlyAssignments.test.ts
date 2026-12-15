@@ -8,6 +8,7 @@ import {
   configForMonth,
   defaultEffectiveTo,
   defaultEffectiveFrom,
+  endOnDeactivation,
 } from '@/lib/submissions';
 import { employeeFinalScore } from '@/lib/scoring';
 
@@ -105,10 +106,20 @@ describe('applicableAssignmentWhere - historical monthly assignment', () => {
     expect(shown(plan, '2026-06')).toContain('A'); // isActive false, no result
   });
 
-  it('keeps a KPI whose library entry was deactivated, when its window is known', () => {
-    const rows = [asg({ kpiCode: 'X', kpiActive: false, effectiveFrom: d(2026, 3), effectiveTo: d(2026, 5, 31, true) })];
-    expect(shown(rows, '2026-04')).toEqual(['X']);
+  it('stops asking for a KPI deactivated in the library, keeping only its recorded results', () => {
+    // Ranged assignment, KPI retired in the library: no open month asks for it any more...
+    const rows = [
+      asg({ kpiCode: 'X', kpiActive: false, effectiveFrom: d(2026, 3), effectiveTo: d(2026, 5, 31, true), results: ['2026-03'] }),
+    ];
+    expect(shown(rows, '2026-04')).toEqual([]);
     expect(shown(rows, '2026-06')).toEqual([]);
+    // ...but a month that holds its result keeps it.
+    expect(shown(rows, '2026-03')).toEqual(['X']);
+  });
+
+  it('stops asking for an open-ended live assignment once its KPI is deactivated in the library', () => {
+    const rows = [asg({ kpiCode: 'Y', kpiActive: false })];
+    expect(shown(rows, '2026-11')).toEqual([]);
   });
 
   it('shows a KPI held across several months in every one of them', () => {
@@ -224,5 +235,24 @@ describe('default effective dates', () => {
     const to = defaultEffectiveTo(d(2026, 12), now);
     expect(to < d(2026, 12)).toBe(true);
     expect(to.getTime()).toBe(d(2026, 12).getTime() - 1000);
+  });
+});
+
+describe('endOnDeactivation', () => {
+  const now = new Date(Date.UTC(2026, 11, 15));
+  it('cuts a ranged assignment that runs past last month, so it stops showing after it is switched off', () => {
+    // "Dec - Sep" style range running into next year: ends with November.
+    expect(endOnDeactivation(d(2025, 12, 31), d(2027, 9, 30, true), now).toISOString()).toBe('2026-11-30T23:59:59.000Z');
+  });
+  it('keeps an end that already comes sooner', () => {
+    const end = d(2026, 9, 30, true);
+    expect(endOnDeactivation(d(2025, 12, 31), end, now)).toBe(end);
+  });
+  it('gives an open-ended assignment the close of last month, as before', () => {
+    expect(endOnDeactivation(d(2026, 1), null, now).toISOString()).toBe('2026-11-30T23:59:59.000Z');
+  });
+  it('makes an assignment switched off in its first month apply nowhere', () => {
+    const rows = [asg({ kpiCode: 'Z', isActive: false, effectiveFrom: d(2026, 12), effectiveTo: endOnDeactivation(d(2026, 12), d(2027, 2, 28, true), now) })];
+    expect(shown(rows, '2026-12')).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@
 
 import { PILLARS, pillarLabel } from '@/lib/companies';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
@@ -36,8 +37,14 @@ function toPayload(f: any) {
 }
 
 export default function KpisTab() {
-  const { departments, can, me } = useApp();
+  const { departments, can, me, month, setMonth } = useApp();
   const [allRows, setAllRows] = useState<any[]>([]);
+  // Every department, active or not, as the library knows them - a KPI can
+  // still belong to one that was switched off.
+  const [deptList, setDeptList] = useState<{ id: string; name: string }[]>([]);
+  // The landing view is one card per department, like Submissions; "Show all
+  // KPIs" (or any search/filter) goes straight to the full table instead.
+  const [listAll, setListAll] = useState(false);
   const [canManage, setCanManage] = useState(false);
   // A department head: may propose a KPI for their own department, but has
   // none of the org-wide library rights canManage carries.
@@ -47,6 +54,7 @@ export default function KpisTab() {
   const [managedDepartmentIds, setManagedDepartmentIds] = useState<string[]>([]);
   const [editableDepartmentIds, setEditableDepartmentIds] = useState<string[]>([]);
   const [q, setQ] = useState('');
+  // '' = every department, '_other' = KPIs that name no department, else a department id.
   const [deptFilter, setDeptFilter] = useState('');
   const [freqFilter, setFreqFilter] = useState('');
   const [varFilter, setVarFilter] = useState('');
@@ -85,9 +93,10 @@ export default function KpisTab() {
   const myDepartments = departments.filter((d: any) => managedDepartmentIds.includes(d.id));
 
   const load = useCallback(() => {
-    api(`/api/kpis?q=${encodeURIComponent(q)}`)
+    api(`/api/kpis?q=${encodeURIComponent(q)}&month=${encodeURIComponent(month)}`)
       .then((r) => {
         setAllRows(r.kpis);
+        setDeptList(r.departments ?? []);
         setCanManage(r.canManage);
         setCanPropose(!!r.canPropose);
         setCanApprove(!!r.canApprove);
@@ -96,19 +105,30 @@ export default function KpisTab() {
         setEditableDepartmentIds(r.editableDepartmentIds ?? r.managedDepartmentIds ?? []);
       })
       .catch((e) => setMsg(e.message));
-  }, [q]);
+  }, [q, month]);
 
   useEffect(() => {
     const t = setTimeout(load, 250);
     return () => clearTimeout(t);
   }, [load]);
 
-  // Ownership is free text in the library, so the choices come from the data
-  // rather than the department table - "Central Kitchen / HR" owns KPIs too.
-  const ownerOptions = useMemo(
-    () => [...new Set(allRows.map((k) => k.responsibleDepartmentText).filter(Boolean))].sort(),
-    [allRows]
-  );
+  // One entry per real department. The library's free-text ownership ("HR",
+  // "Human Resources", "HR / Finance", ...) is resolved to departments by the
+  // server (src/lib/kpiDepartments.ts), so a KPI shared by two departments is
+  // listed under both and every spelling of one department lands in one place.
+  const deptName = useMemo(() => new Map(deptList.map((d) => [d.id, d.name])), [deptList]);
+  const deptOptions = useMemo(() => {
+    const count = new Map<string, number>();
+    let other = 0;
+    for (const k of allRows) {
+      if (!k.departmentIds?.length) other++;
+      for (const id of k.departmentIds ?? []) count.set(id, (count.get(id) ?? 0) + 1);
+    }
+    const list = [...count.entries()]
+      .map(([id, n]) => ({ id, name: deptName.get(id) ?? 'Unknown department', count: n }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { list, other };
+  }, [allRows, deptName]);
   const freqOptions = useMemo(
     () => [...new Set(allRows.map((k) => k.frequency).filter(Boolean))].sort(),
     [allRows]
@@ -116,7 +136,7 @@ export default function KpisTab() {
 
   const rows = useMemo(() => {
     const filtered = allRows.filter((k) => {
-      if (deptFilter && k.responsibleDepartmentText !== deptFilter) return false;
+      if (deptFilter === '_other' ? (k.departmentIds ?? []).length > 0 : deptFilter && !(k.departmentIds ?? []).includes(deptFilter)) return false;
       if (freqFilter && k.frequency !== freqFilter) return false;
       if (varFilter && k.varianceIndicator !== varFilter) return false;
       if (statusFilter === 'active' && !k.isActive) return false;
@@ -140,6 +160,27 @@ export default function KpisTab() {
     [deptFilter, freqFilter, varFilter, approvalFilter, pillarFilter].filter(Boolean).length +
     (statusFilter !== 'active' ? 1 : 0);
   const pendingCount = allRows.filter((k) => k.approvalStatus === 'PENDING').length;
+  // Cards first, as on the Submissions screen - unless the person is already
+  // searching or filtering, which means they want the KPIs themselves.
+  const showOverview = !listAll && !deptFilter && !q && activeFilters === 0;
+  const openDepartment = (id: string) => {
+    setListAll(false);
+    setDeptFilter(id);
+    setPicked(new Set());
+  };
+  const backToDepartments = () => {
+    setListAll(false);
+    setDeptFilter('');
+    setFreqFilter('');
+    setVarFilter('');
+    setStatusFilter('active');
+    setApprovalFilter('');
+    setPillarFilter('');
+    setPicked(new Set());
+  };
+  const deptLabel = deptFilter === '_other' ? 'Other - no department' : deptName.get(deptFilter) ?? '';
+  const isRealDept = !!deptFilter && deptFilter !== '_other';
+  const submissionsHref = (params: Record<string, string>) => `/?${new URLSearchParams({ month, ...params })}`;
 
   async function confirmDelete() {
     if (!deleting) return;
@@ -311,9 +352,10 @@ export default function KpisTab() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <input className="input flex-1 min-w-[180px] sm:flex-none sm:w-56" placeholder="Search KPI code or name…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select className="input !text-[13px] max-w-[190px]" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
-          <option value="">All responsible depts</option>
-          {ownerOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        <select className="input !text-[13px] max-w-[230px]" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+          <option value="">All departments</option>
+          {deptOptions.list.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.count})</option>)}
+          {deptOptions.other > 0 && <option value="_other">Other - no department ({deptOptions.other})</option>}
         </select>
         <select className="input !text-[13px]" value={freqFilter} onChange={(e) => setFreqFilter(e.target.value)}>
           <option value="">All frequencies</option>
@@ -367,7 +409,11 @@ export default function KpisTab() {
                 // A department head's proposal is pinned to their own
                 // department from the start - there's no other one they're
                 // allowed to pick.
-                responsibleDepartmentId: !canManage && myDepartments.length === 1 ? myDepartments[0].id : '',
+                responsibleDepartmentId: !canManage && myDepartments.length === 1
+                  ? myDepartments[0].id
+                  : isRealDept && (canManage || myDepartments.some((d: any) => d.id === deptFilter))
+                    ? deptFilter
+                    : '',
               })
             }
           >
@@ -384,6 +430,43 @@ export default function KpisTab() {
           }`}
         >
           {msg}
+        </div>
+      )}
+
+      {showOverview && (
+        <LibraryOverview
+          rows={allRows}
+          deptName={deptName}
+          month={month}
+          setMonth={setMonth}
+          onOpen={openDepartment}
+          onShowAll={() => setListAll(true)}
+          submissionsHref={submissionsHref}
+        />
+      )}
+
+      {!showOverview && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={backToDepartments}>
+            ← All departments
+          </button>
+          {deptFilter && <span className="text-[15px] font-semibold text-slate-800">{deptLabel}</span>}
+          {deptFilter && (
+            <span className="text-[12px] text-slate-500">
+              {rows.length} KPI{rows.length === 1 ? '' : 's'} shown ·{' '}
+              {new Set(rows.flatMap((k) => (k.holders ?? []).map((h: any) => h.profileId))).size} people hold them in {month}
+            </span>
+          )}
+          <div className="flex-1" />
+          <label className="flex items-center gap-1.5 text-[12px] text-slate-500">
+            Month
+            <input type="month" className="input !py-1 !text-[12px] w-[140px]" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+          </label>
+          {isRealDept && (
+            <Link className="btn-primary !py-1 !px-3 text-xs" href={submissionsHref({ department: deptFilter })}>
+              Enter results for {deptLabel} →
+            </Link>
+          )}
         </div>
       )}
 
@@ -514,7 +597,7 @@ export default function KpisTab() {
         </div>
       )}
 
-      {canManage && picked.size > 0 && (
+      {!showOverview && canManage && picked.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-[13px] bg-brand-50 border border-brand-100 rounded-md px-3 py-2">
           <b>{picked.size}</b> selected - classify as
           <select className="input !text-[13px]" value={bulkPillar} onChange={(e) => setBulkPillar(e.target.value)}>
@@ -572,8 +655,11 @@ export default function KpisTab() {
         </div>
       )}
 
-      <div className="card table-scroll">
-        <table className="w-full min-w-[950px]">
+      {!showOverview && rows.length === 0 && (
+        <div className="card p-8 text-center text-sm text-slate-400">No KPIs match the current filters.</div>
+      )}
+      <div className={showOverview || rows.length === 0 ? 'hidden' : 'card table-scroll'}>
+        <table className="w-full min-w-[1050px]">
           <thead className="bg-slate-50">
             <tr>
               {canManage && (
@@ -595,8 +681,8 @@ export default function KpisTab() {
               <th className="table-th">Wt%</th>
               <th className="table-th">Freq</th>
               <th className="table-th">Matrix</th>
-              <th className="table-th">Responsible Dept</th>
-              <th className="table-th">Assigned</th>
+              <th className="table-th">Department</th>
+              <th className="table-th">Held by in {month}</th>
               <th className="table-th">Status</th>
               {(canApprove || canPropose || canReviewEdits) && <th className="table-th">Approval</th>}
               {(canApprove || canReviewEdits) && <th className="table-th"></th>}
@@ -636,12 +722,28 @@ export default function KpisTab() {
                 <td className="table-td">{fmt(k.defaultWeight)}</td>
                 <td className="table-td text-xs">{k.frequency}</td>
                 <td className="table-td text-xs">{MATRIX_LABEL[k.matrixType] ?? k.matrixType}</td>
-                <td className="table-td text-xs max-w-[170px]">
-                  <span className="truncate block" title={k.responsibleDepartmentText || undefined}>
-                    {k.responsibleDepartmentText || k.responsibleDepartmentName || '—'}
+                <td className="table-td text-xs max-w-[190px]">
+                  {/* Resolved departments; the wording as written is in the tooltip. */}
+                  <span
+                    className="truncate block"
+                    title={
+                      (k.responsibleDepartmentText ? `As written: ${k.responsibleDepartmentText}` : 'No department written') +
+                      (k.departmentSource === 'holders' ? ' - placed by the departments of the people holding it' : '')
+                    }
+                  >
+                    {(k.departmentIds ?? []).length > 0 ? (
+                      <>
+                        {k.departmentIds.map((id: string) => deptName.get(id) ?? '?').join(', ')}
+                        {k.departmentSource === 'holders' && <span className="text-slate-400"> (by holders)</span>}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">{k.responsibleDepartmentText || '—'}</span>
+                    )}
                   </span>
                 </td>
-                <td className="table-td">{k.assignmentCount}</td>
+                <td className="table-td text-xs">
+                  <Holders k={k} month={month} submissionsHref={submissionsHref} total={k.assignmentCount} />
+                </td>
                 <td className="table-td">
                   <span className={`badge ${k.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
                     {k.isActive ? 'Active' : 'Inactive'}
@@ -852,5 +954,213 @@ export default function KpisTab() {
         </div>
       )}
     </div>
+  );
+}
+
+const PILLAR_BAR: Record<string, string> = {
+  GROW_PROFITABILITY: 'bg-emerald-500',
+  OPERATING_SYSTEM_MATURITY: 'bg-blue-500',
+  CUSTOMER_EXPERIENCE: 'bg-violet-500',
+};
+
+/**
+ * One card per department - how many KPIs it owns, how many are held by
+ * someone this month, how they split across the pillars - the same way the
+ * Submissions screen opens on one card per department. Opening a card lists
+ * that department's KPIs; its button goes straight to entering results.
+ */
+function LibraryOverview({
+  rows,
+  deptName,
+  month,
+  setMonth,
+  onOpen,
+  onShowAll,
+  submissionsHref,
+}: {
+  rows: any[];
+  deptName: Map<string, string>;
+  month: string;
+  setMonth: (m: string) => void;
+  onOpen: (id: string) => void;
+  onShowAll: () => void;
+  submissionsHref: (params: Record<string, string>) => string;
+}) {
+  const cards = useMemo(() => {
+    const by = new Map<string, any[]>();
+    for (const k of rows) {
+      const ids: string[] = k.departmentIds?.length ? k.departmentIds : ['_other'];
+      for (const id of ids) by.set(id, [...(by.get(id) ?? []), k]);
+    }
+    return [...by.entries()]
+      .map(([id, list]) => ({ id, name: id === '_other' ? 'Other - no department' : deptName.get(id) ?? 'Unknown department', list }))
+      .sort((a, b) => (a.id === '_other' ? 1 : b.id === '_other' ? -1 : a.name.localeCompare(b.name)));
+  }, [rows, deptName]);
+
+  const active = rows.filter((k) => k.isActive);
+  const held = active.filter((k) => (k.holders ?? []).length > 0).length;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
+        <span>
+          <b className="text-slate-700">{cards.filter((c) => c.id !== '_other').length}</b> departments ·{' '}
+          <b className="text-slate-700">{active.length}</b> active KPIs
+        </span>
+        <span className="text-emerald-700">{held} held by someone in {month}</span>
+        <span className="text-slate-500">{active.length - held} not held</span>
+        <div className="flex-1" />
+        <label className="flex items-center gap-1.5">
+          Month
+          <input type="month" className="input !py-1 !text-[12px] w-[140px]" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        </label>
+        <button className="text-brand-600 hover:underline" onClick={onShowAll}>
+          Show all KPIs
+        </button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {cards.map((c) => (
+          <LibraryDeptCard key={c.id} card={c} month={month} onOpen={() => onOpen(c.id)} submissionsHref={submissionsHref} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LibraryDeptCard({
+  card,
+  month,
+  onOpen,
+  submissionsHref,
+}: {
+  card: { id: string; name: string; list: any[] };
+  month: string;
+  onOpen: () => void;
+  submissionsHref: (params: Record<string, string>) => string;
+}) {
+  const active = card.list.filter((k) => k.isActive);
+  const inactive = card.list.length - active.length;
+  const held = active.filter((k) => (k.holders ?? []).length > 0).length;
+  const people = new Set(active.flatMap((k) => (k.holders ?? []).map((h: any) => h.profileId))).size;
+  const pending = card.list.filter((k) => k.approvalStatus === 'PENDING').length;
+  const pillar = (code: string | null) => active.filter((k) => (k.strategicPillar ?? null) === code).length;
+  const pct = (n: number) => (active.length === 0 ? 0 : (n / active.length) * 100);
+  const unclassified = pillar(null);
+  return (
+    // A div acting as the button: the card holds its own link, and a link may
+    // not sit inside a button.
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className={`cursor-pointer text-left rounded-xl border bg-white p-4 shadow-sm transition hover:shadow-md hover:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500 ${
+        pending > 0 ? 'border-amber-200' : 'border-slate-200'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-semibold text-slate-800 truncate" title={card.name}>{card.name}</div>
+          <div className="text-[12px] text-slate-500">
+            {active.length} active KPI{active.length === 1 ? '' : 's'}
+            {inactive > 0 && <span className="text-slate-400"> · {inactive} inactive</span>}
+            {pending > 0 && <span className="text-amber-700"> · {pending} awaiting approval</span>}
+          </div>
+        </div>
+        <span className="text-slate-300 text-lg leading-none">›</span>
+      </div>
+
+      <div className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-slate-100" title="Strategic pillar mix of the active KPIs">
+        {['GROW_PROFITABILITY', 'OPERATING_SYSTEM_MATURITY', 'CUSTOMER_EXPERIENCE'].map((p) => (
+          <div key={p} className={PILLAR_BAR[p]} style={{ width: `${pct(pillar(p))}%` }} />
+        ))}
+      </div>
+      <div className="mt-1.5 flex flex-wrap gap-x-2 text-[10.5px] text-slate-500">
+        {PILLARS.map((p) => (
+          <span key={p.code}>
+            <span className={`inline-block h-1.5 w-1.5 rounded-full mr-1 align-middle ${PILLAR_BAR[p.code]}`} />
+            {p.label} {pillar(p.code)}
+          </span>
+        ))}
+        {unclassified > 0 && <span className="text-slate-400">Not classified {unclassified}</span>}
+      </div>
+
+      <div className="mt-3 grid grid-cols-3 gap-1 text-center">
+        {(
+          [
+            ['Held this month', held, held > 0 ? 'text-emerald-700' : 'text-slate-400'],
+            ['Not held', active.length - held, active.length - held > 0 ? 'text-amber-700' : 'text-slate-400'],
+            ['People', people, 'text-slate-800'],
+          ] as [string, number, string][]
+        ).map(([label, n, cls]) => (
+          <div key={label}>
+            <div className={`text-base font-bold tabular-nums ${cls}`}>{n}</div>
+            <div className="text-[9.5px] leading-tight text-slate-400">{label}</div>
+          </div>
+        ))}
+      </div>
+
+      {card.id !== '_other' && people > 0 && (
+        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2">
+          <Link
+            className="btn-secondary !py-1 !px-2.5 text-xs"
+            href={submissionsHref({ department: card.id })}
+            onClick={(e) => e.stopPropagation()}
+          >
+            Enter results for {month} →
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Who holds a KPI in the month, each name opening that person's results on the Submissions screen. */
+function Holders({
+  k,
+  month,
+  total,
+  submissionsHref,
+}: {
+  k: any;
+  month: string;
+  total: number;
+  submissionsHref: (params: Record<string, string>) => string;
+}) {
+  const holders: any[] = k.holders ?? [];
+  if (holders.length === 0) {
+    return (
+      <span className="text-slate-400" title={`${total} assignment${total === 1 ? '' : 's'} in all, none of them due in ${month}`}>
+        Nobody{total > 0 ? ` (${total} other)` : ''}
+      </span>
+    );
+  }
+  const shown = holders.slice(0, 2);
+  return (
+    <span className="flex flex-wrap items-center gap-1 max-w-[230px]">
+      {shown.map((h) => (
+        <Link
+          key={h.profileId}
+          href={submissionsHref({ q: h.employeeId, employee: h.profileId })}
+          className="rounded-full bg-brand-50 text-brand-700 hover:bg-brand-100 px-2 py-0.5 truncate max-w-[150px]"
+          title={`Enter or review ${h.fullName}'s ${month} results`}
+        >
+          {h.fullName.split(' ').slice(0, 2).join(' ')}
+        </Link>
+      ))}
+      {holders.length > shown.length && (
+        <Link
+          href={submissionsHref({ q: k.kpiCode })}
+          className="text-brand-600 hover:underline"
+          title={holders.map((h) => h.fullName).join(', ')}
+        >
+          +{holders.length - shown.length} more
+        </Link>
+      )}
+    </span>
   );
 }

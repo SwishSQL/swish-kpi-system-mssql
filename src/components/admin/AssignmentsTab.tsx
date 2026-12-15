@@ -185,6 +185,9 @@ export default function AssignmentsTab() {
   const [unassignMonth, setUnassignMonth] = useState('');
   const [unassignBusy, setUnassignBusy] = useState(false);
   const [unassignError, setUnassignError] = useState('');
+  // Results already recorded from the chosen month on, as the server listed
+  // them: shown for confirmation before they are withdrawn.
+  const [unassignLater, setUnassignLater] = useState('');
 
   function openUnassign(a: any) {
     const d = new Date();
@@ -195,6 +198,7 @@ export default function AssignmentsTab() {
       : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
     setUnassignMonth(`${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`);
     setUnassignError('');
+    setUnassignLater('');
     setUnassigning(a);
   }
 
@@ -205,13 +209,16 @@ export default function AssignmentsTab() {
     try {
       const res = await api(`/api/assignments/${unassigning.id}/unassign`, {
         method: 'POST',
-        body: { effectiveMonth: unassignMonth },
+        // Only sent once the person has seen the list of results it removes.
+        body: { effectiveMonth: unassignMonth, withdrawResults: !!unassignLater },
       });
       setMsg(`✔ Unassigned ${res.message}`);
       setUnassigning(null);
+      setUnassignLater('');
       load();
     } catch (err: any) {
-      setUnassignError(err.message);
+      if (err.code === 'HAS_LATER_RESULTS') setUnassignLater(err.message);
+      else setUnassignError(err.message);
     } finally {
       setUnassignBusy(false);
     }
@@ -895,13 +902,28 @@ export default function AssignmentsTab() {
               type="month"
               className="input w-full"
               value={unassignMonth}
-              onChange={(e) => setUnassignMonth(e.target.value)}
+              onChange={(e) => {
+                setUnassignMonth(e.target.value);
+                setUnassignLater('');
+                setUnassignError('');
+              }}
             />
             <p className="text-[12.5px] text-slate-500 mt-3">
               Every month <b>before</b> this one keeps the KPI with its submitted results and scores, so their history
               and past scorecards are unchanged. From the chosen month it no longer appears for them, and can be assigned
-              to someone else. If a result is already recorded for that month or later, pick a later month.
+              to someone else.
             </p>
+            {unassignLater && (
+              <div role="alert" className="mt-3 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[12.5px] px-3 py-2 space-y-1.5">
+                <div>{unassignLater}</div>
+                <div>
+                  Unassigning from <b>{unassignMonth}</b> withdraws {unassignLater.includes('results') ? 'these results' : 'this result'} from
+                  those months. Each one - value, score, comment and file names - is kept in the Audit Log; the attached
+                  evidence files are removed with it. A month left with nothing recorded goes back to Not started so the
+                  KPIs that do apply can be entered.
+                </div>
+              </div>
+            )}
             {unassignError && (
               <div role="alert" className="mt-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
                 {unassignError}
@@ -909,8 +931,12 @@ export default function AssignmentsTab() {
             )}
             <div className="flex gap-2 justify-end mt-4">
               <button className="btn-secondary" disabled={unassignBusy} onClick={() => setUnassigning(null)}>Cancel</button>
-              <button className="btn-primary" disabled={unassignBusy || !unassignMonth} onClick={confirmUnassign}>
-                {unassignBusy ? 'Working…' : 'Unassign'}
+              <button
+                className={unassignLater ? 'btn-danger' : 'btn-primary'}
+                disabled={unassignBusy || !unassignMonth}
+                onClick={confirmUnassign}
+              >
+                {unassignBusy ? 'Working…' : unassignLater ? 'Unassign and withdraw' : 'Unassign'}
               </button>
             </div>
           </div>

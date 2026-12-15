@@ -63,13 +63,17 @@ export async function getVacationingEmployeeIds(
  * An assignment applies to a month when either:
  *  1. a result is recorded against it for that month - recorded history is
  *     never hidden, whatever has happened to the assignment or the KPI since; or
- *  2. its effective window [effectiveFrom, effectiveTo] overlaps the month, and
- *     it either is still live (assignment and KPI both active) or has a known
- *     end date. A deactivated assignment whose end was never recorded has no
- *     knowable window, so without a result it is shown nowhere - rather than in
- *     every month of the year, which is what put two KPI sets and 200% weight
- *     on one employee. No end date is invented for it; see
- *     scripts/report-assignment-history.sql for listing those rows.
+ *  2. its effective window [effectiveFrom, effectiveTo] overlaps the month, its
+ *     KPI is still active in the library, and the assignment either is still
+ *     live or has a known end date. A deactivated assignment whose end was
+ *     never recorded has no knowable window, so without a result it is shown
+ *     nowhere - rather than in every month of the year, which is what put two
+ *     KPI sets and 200% weight on one employee. No end date is invented for
+ *     it; see scripts/report-assignment-history.sql for listing those rows.
+ *     A KPI deactivated in the library is retired: it stays only where a
+ *     result was recorded (rule 1) and is no longer asked for in any open
+ *     month, whatever window its assignments carry. Reactivating it in the
+ *     library brings it back with the windows untouched.
  *     Rule 2 applies only while the employee's month is still open: once it
  *     has been submitted (a SubmissionApproval exists), its KPI set is fixed to
  *     what was submitted - submit refuses a month with any due KPI unanswered,
@@ -95,7 +99,8 @@ export function applicableAssignmentWhere(monthKey: string): Prisma.KpiAssignmen
           { year },
           { effectiveFrom: { lte: end } },
           { OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] },
-          { OR: [{ isActive: true, kpi: { isActive: true } }, { effectiveTo: { not: null } }] },
+          { kpi: { isActive: true } },
+          { OR: [{ isActive: true }, { effectiveTo: { not: null } }] },
           { employee: { approvals: { none: { submissionMonth: monthKey } } } },
         ],
       },
@@ -189,6 +194,18 @@ export async function getDueAssignments(monthKey: string, employeeProfileIds: st
 export function defaultEffectiveTo(effectiveFrom: Date, now = new Date()): Date {
   const endOfPrevMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0, 23, 59, 59));
   return endOfPrevMonth < effectiveFrom ? new Date(effectiveFrom.getTime() - 1000) : endOfPrevMonth;
+}
+
+/**
+ * The end an assignment gets when it is switched off: the last moment of the
+ * month before `now` (see defaultEffectiveTo), or its own end if that already
+ * comes sooner. Only an open-ended assignment used to be given an end, so a
+ * ranged one ("Dec - Sep") kept its whole range after being deactivated and
+ * went on showing in every open month of it.
+ */
+export function endOnDeactivation(effectiveFrom: Date, effectiveTo: Date | null, now = new Date()): Date {
+  const cut = defaultEffectiveTo(effectiveFrom, now);
+  return effectiveTo && effectiveTo <= cut ? effectiveTo : cut;
 }
 
 /**

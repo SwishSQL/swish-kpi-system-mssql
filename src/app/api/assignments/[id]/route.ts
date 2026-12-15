@@ -5,7 +5,7 @@ import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { assertProjectReferenceAllowed } from '@/lib/projectReference';
 import { round2 } from '@/lib/scoring';
-import { rescoreOpenSubmissions, defaultEffectiveTo } from '@/lib/submissions';
+import { rescoreOpenSubmissions, endOnDeactivation } from '@/lib/submissions';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
 import { assertWeightWithinLimit } from '@/lib/weights';
 import { loadTeamScope, mayManageEmployee } from '@/lib/teamScope';
@@ -23,6 +23,43 @@ const patchSchema = z.object({
   // Blank clears it. Operating System Maturity KPIs only.
   projectReference: z.string().max(300).nullable().optional(),
 });
+
+/**
+ * The end date an assignment had before its latest deactivation, read from
+ * the audit entry that deactivation wrote, for switching it back on.
+ * - The deactivation set a new end and it is still in place: that earlier end
+ *   comes back (null for an assignment that was open-ended).
+ * - The deactivation left the end alone (it already ended sooner), or the end
+ *   has been changed since (an Unassign, an edit): the current end stays.
+ * - No such entry (switched off some other way, e.g. a rejected proposal):
+ *   the current end stays - an open-ended one is open again either way.
+ * Returns undefined for "leave the end as it is".
+ */
+async function endBeforeDeactivation(assignmentId: string, currentEnd: Date | null): Promise<Date | null | undefined> {
+  const logs = await db.auditLog.findMany({
+    where: { entityType: 'KpiAssignment', entityId: assignmentId, action: 'ASSIGNMENT_UPDATED' },
+    orderBy: { createdAt: 'desc' },
+    select: { oldValues: true, newValues: true },
+    take: 50,
+  });
+  const parse = (s: string | null): Record<string, any> => {
+    try {
+      return s ? JSON.parse(s) : {};
+    } catch {
+      return {};
+    }
+  };
+  for (const l of logs) {
+    const nv = parse(l.newValues);
+    if (nv.isActive !== false) continue;
+    const ov = parse(l.oldValues);
+    const before = ov.effectiveTo ? new Date(ov.effectiveTo) : null;
+    if (!('effectiveTo' in nv)) return before === null ? null : undefined;
+    const setTo = nv.effectiveTo ? new Date(nv.effectiveTo).getTime() : null;
+    return setTo === (currentEnd?.getTime() ?? null) ? before : undefined;
+  }
+  return undefined;
+}
 
 /**
  * Takes one KPI off one employee for good. An assignment with results recorded
@@ -118,18 +155,20 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
     throw new ApiError(403, 'You can only edit assignments for your own team.');
   }
 
-  // Switching an open-ended assignment off records when it stopped applying,
-  // so it stays in the months it covered and leaves the ones after - without
-  // an end date it either showed everywhere or nowhere. Switching it back on
-  // reopens it, unless an end date is given.
+  // Switching an assignment off records when it stopped applying - the end of
+  // last month, or its own end if that comes sooner - so it stays in the
+  // months it covered and leaves the ones after. A ranged assignment used to
+  // keep its whole range and went on showing after being deactivated.
+  // Switching it back on restores the end it had before, unless one is given.
   let effectiveTo: Date | null | undefined =
     body.effectiveTo === undefined ? undefined : body.effectiveTo ? new Date(body.effectiveTo) : null;
   if (effectiveTo && Number.isNaN(effectiveTo.getTime())) throw new ApiError(400, 'effectiveTo is not a valid date.');
-  if (effectiveTo === undefined && body.isActive === false && assignment.isActive && !assignment.effectiveTo) {
-    effectiveTo = defaultEffectiveTo(assignment.effectiveFrom);
+  if (effectiveTo === undefined && body.isActive === false && assignment.isActive) {
+    const end = endOnDeactivation(assignment.effectiveFrom, assignment.effectiveTo);
+    if (!assignment.effectiveTo || end.getTime() !== assignment.effectiveTo.getTime()) effectiveTo = end;
   }
   if (effectiveTo === undefined && body.isActive === true && !assignment.isActive) {
-    effectiveTo = null;
+    effectiveTo = await endBeforeDeactivation(assignment.id, assignment.effectiveTo);
   }
 
   // Raising a weight, reopening an assignment or stretching its end date can

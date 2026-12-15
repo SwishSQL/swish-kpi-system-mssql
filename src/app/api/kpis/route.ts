@@ -8,6 +8,8 @@ import { createKpiWithNextCode } from '@/lib/kpiCode';
 import { notifyUsers, userIdsWithPermission } from '@/lib/notify';
 import { loadTeamScope } from '@/lib/teamScope';
 import { PILLAR_CODES } from '@/lib/companies';
+import { applicableAssignmentWhere } from '@/lib/submissions';
+import { makeDeptResolver } from '@/lib/kpiDepartments';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,12 +53,52 @@ export const GET = wrap(async (req: NextRequest) => {
       : {}),
   };
 
-  const kpis = await db.kpi.findMany({
-    where,
-    include: { responsibleDepartment: true, _count: { select: { assignments: true } } },
-    orderBy: { kpiCode: 'asc' },
-    take: 1000,
-  });
+  const monthParam = req.nextUrl.searchParams.get('month') || '';
+  const now = new Date();
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)
+    ? monthParam
+    : `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  const [kpis, allDepartments] = await Promise.all([
+    db.kpi.findMany({
+      where,
+      include: { responsibleDepartment: true, _count: { select: { assignments: true } } },
+      orderBy: { kpiCode: 'asc' },
+      take: 2000,
+    }),
+    db.department.findMany({ select: { id: true, name: true } }),
+  ]);
+
+  // Who holds each KPI in the month on screen, by the same rule the
+  // Submissions screen uses, so the library can say whose results it is and
+  // link straight to entering them.
+  const holderRows = kpis.length
+    ? await db.kpiAssignment.findMany({
+        where: {
+          AND: [applicableAssignmentWhere(month), { kpiId: { in: kpis.map((k) => k.id) }, employee: { isActive: true } }],
+        },
+        select: { kpiId: true, employee: { select: { id: true, employeeId: true, fullName: true, departmentId: true } } },
+      })
+    : [];
+  const holdersByKpi = new Map<string, { profileId: string; employeeId: string; fullName: string; departmentId: string | null }[]>();
+  for (const h of holderRows) {
+    const list = holdersByKpi.get(h.kpiId) ?? [];
+    if (!list.some((x) => x.profileId === h.employee.id)) {
+      list.push({ profileId: h.employee.id, employeeId: h.employee.employeeId, fullName: h.employee.fullName, departmentId: h.employee.departmentId });
+    }
+    holdersByKpi.set(h.kpiId, list);
+  }
+
+  // One KPI, the real departments it belongs to - see src/lib/kpiDepartments.ts.
+  // A KPI whose wording names no department is placed with the departments
+  // of the people holding it, when anyone does.
+  const resolveDepts = makeDeptResolver(allDepartments);
+  const deptsOf = (k: (typeof kpis)[number]) => {
+    const r = resolveDepts(k);
+    if (r.source !== 'none') return r;
+    const fromHolders = [...new Set((holdersByKpi.get(k.id) ?? []).map((h) => h.departmentId).filter((x): x is string => !!x))];
+    return fromHolders.length ? { ids: fromHolders, source: 'holders' as const } : r;
+  };
 
   // A department head's edit is applied immediately but flagged until
   // Compliance reviews it - see EditRequest in schema.prisma.
@@ -67,8 +109,15 @@ export const GET = wrap(async (req: NextRequest) => {
   const pendingEditByKpi = new Map(pendingEdits.map((e) => [e.entityId, e.id]));
 
   return NextResponse.json({
+    month,
+    departments: allDepartments,
     canReviewEdits: ctx.perms.has('approvals.approve_compliance'),
     kpis: kpis.map((k) => ({
+      ...(() => {
+        const d = deptsOf(k);
+        return { departmentIds: d.ids, departmentSource: d.source };
+      })(),
+      holders: (holdersByKpi.get(k.id) ?? []).map(({ departmentId: _d, ...h }) => h),
       id: k.id,
       kpiCode: k.kpiCode,
       kpiName: k.kpiName,

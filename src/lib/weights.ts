@@ -33,17 +33,17 @@ type Row = {
  * Does this assignment count toward the person's weights in 1-based `month`
  * of `year`? Same window rule getDueAssignments() uses (see
  * applicableAssignmentWhere in submissions.ts): the month must fall inside
- * [effectiveFrom, effectiveTo], and an assignment that has been switched off
- * only counts if it has a recorded end date. A rejected KPI never counts.
+ * [effectiveFrom, effectiveTo], an assignment that has been switched off
+ * only counts if it has a recorded end date, and a KPI deactivated in the
+ * library no longer counts at all. A rejected KPI never counts.
  */
 function countsInMonth(a: Row, year: number, month: number): boolean {
-  if (a.kpi.approvalStatus === 'REJECTED') return false;
+  if (a.kpi.approvalStatus === 'REJECTED' || !a.kpi.isActive) return false;
   const start = new Date(Date.UTC(year, month - 1, 1));
   const end = new Date(Date.UTC(year, month, 0, 23, 59, 59));
   if (a.effectiveFrom > end) return false;
   if (a.effectiveTo && a.effectiveTo < start) return false;
-  const live = a.isActive && a.kpi.isActive;
-  return live || a.effectiveTo !== null;
+  return a.isActive || a.effectiveTo !== null;
 }
 
 /**
