@@ -70,7 +70,17 @@ export const GET = wrap(async (req: NextRequest) => {
   // counted against the same search and status filters the list is using.
   const employeeWhereNoDepartment: Prisma.EmployeeProfileWhereInput = {
     isActive: true,
-    assignments: { some: inMonth },
+    // Someone marked on vacation for the month stays listed (showing "On
+    // vacation") even when none of their KPIs runs that month - e.g. old KPIs
+    // ending in September and the new quarter's starting in November.
+    AND: [
+      {
+        OR: [
+          { assignments: { some: inMonth } },
+          { vacations: { some: { submissionMonth: monthKey } } },
+        ],
+      },
+    ],
     ...(viewScope.employeeProfileIds ? { id: { in: viewScope.employeeProfileIds } } : {}),
     ...(managerEmployeeId ? { directManagerEmployeeId: managerEmployeeId } : {}),
     ...(q
