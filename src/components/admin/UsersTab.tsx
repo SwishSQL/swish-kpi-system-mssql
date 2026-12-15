@@ -9,7 +9,7 @@ import { quarterKey, quarterLabel, isQuarterKey } from '@/lib/companies';
 const ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPLIANCE_SPECIALIST', 'HR_ADMIN', 'EMPLOYEE'];
 
 export default function UsersTab() {
-  const { can, departments } = useApp();
+  const { can, departments, setAdminTab } = useApp();
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [noAccount, setNoAccount] = useState<any[]>([]);
   const [q, setQ] = useState('');
@@ -258,13 +258,11 @@ export default function UsersTab() {
           <option value="">All departments</option>
           {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
-        {companies.length > 0 && (
-          <select className="input !text-[13px]" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
-            <option value="">All companies</option>
-            <option value="none">Company Not Assigned</option>
-            {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        )}
+        <select className="input !text-[13px]" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
+          <option value="">All companies</option>
+          <option value="none">Company Not Assigned</option>
+          {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
         <select className="input !text-[13px]" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
           <option value="">All roles</option>
           {ROLES.map((r) => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
@@ -413,9 +411,7 @@ export default function UsersTab() {
             <div className="mt-2">
               <div className="field"><span className="field-label">Email</span><span className="field-value truncate">{u.email}</span></div>
               <div className="field"><span className="field-label">Department</span><span className="field-value">{u.department ?? '—'}</span></div>
-              {companies.length > 0 && (
-                <div className="field"><span className="field-label">Company</span><span className="field-value">{u.companyName ?? <span className="text-amber-600">Company Not Assigned</span>}</span></div>
-              )}
+              <div className="field"><span className="field-label">Company</span><span className="field-value">{u.companyName ?? <span className="text-amber-600">Company Not Assigned</span>}</span></div>
               <div className="field">
                 <span className="field-label">Role</span>
                 <span className="field-value">
@@ -433,6 +429,19 @@ export default function UsersTab() {
         ))}
         {users.length === 0 && <div className="card p-8 text-center text-sm text-slate-400">No users found.</div>}
       </div>
+
+      {/* With no company registered every employee is "Company Not Assigned" on
+          the Scorecard, and there is nothing to pick here - say where to start. */}
+      {companies.length === 0 && (can('companies.manage') || can('companies.view')) && (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] bg-amber-50 border border-amber-200 text-amber-800 rounded-md px-3 py-2">
+          <div className="flex-1 min-w-[240px]">
+            <b>No companies are set up yet</b>, so everyone shows as <b>Company Not Assigned</b> on the Scorecard.
+            Add the group&apos;s companies under Companies first; then give people their company here - tick them and
+            use <b>Assign to company…</b>, or pick it in <b>Edit</b>.
+          </div>
+          <button type="button" className="btn-primary btn-xs" onClick={() => setAdminTab('companies')}>Go to Companies →</button>
+        </div>
+      )}
 
       {selected.size > 0 && can('companies.manage') && (
         <div className="flex flex-wrap items-center gap-2 text-[13px] bg-brand-50 border border-brand-100 rounded-md px-3 py-2">
@@ -462,7 +471,7 @@ export default function UsersTab() {
               <th className="table-th">Email</th>
               <th className="table-th">Role</th>
               <th className="table-th">Department</th>
-              {companies.length > 0 && <th className="table-th">Company</th>}
+              <th className="table-th">Company</th>
               <th className="table-th">Status</th>
               <th className="table-th">Last Login</th>
               <th className="table-th">Actions</th>
@@ -485,15 +494,13 @@ export default function UsersTab() {
                   ) : u.systemRole.replace(/_/g, ' ')}
                 </td>
                 <td className="table-td text-xs">{u.department ?? '—'}</td>
-                {companies.length > 0 && (
-                  <td className="table-td text-xs">
-                    {u.companyName ? (
-                      <span title={u.companyEffectiveQuarter ? `From ${quarterLabel(u.companyEffectiveQuarter)}` : ''}>{u.companyName}</span>
-                    ) : (
-                      <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>
-                    )}
-                  </td>
-                )}
+                <td className="table-td text-xs">
+                  {u.companyName ? (
+                    <span title={u.companyEffectiveQuarter ? `From ${quarterLabel(u.companyEffectiveQuarter)}` : ''}>{u.companyName}</span>
+                  ) : (
+                    <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>
+                  )}
+                </td>
                 <td className="table-td">{statusBadges(u)}</td>
                 <td className="table-td text-xs">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleDateString() : 'Never'}</td>
                 <td className="table-td whitespace-nowrap space-x-1">{actions(u)}</td>
@@ -606,6 +613,18 @@ export default function UsersTab() {
                 <label className="label">Position</label>
                 <input className="input w-full" value={editing.position} onChange={(e) => setEditing({ ...editing, position: e.target.value })} />
               </div>
+              {can('companies.manage') && activeCompanies.length === 0 && (
+                <div className="sm:col-span-2">
+                  <label className="label">Company</label>
+                  <select className="input w-full" disabled value="">
+                    <option value="">No companies registered yet</option>
+                  </select>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Companies are added under Companies; once one exists you can pick it here.
+                    <button type="button" className="text-brand-600 hover:underline ml-1" onClick={() => { setEditing(null); setAdminTab('companies'); }}>Add companies first →</button>
+                  </p>
+                </div>
+              )}
               {can('companies.manage') && activeCompanies.length > 0 && (
                 <>
                   <div>
