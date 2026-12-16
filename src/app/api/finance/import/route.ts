@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
+import { wrap, getCtx, ApiError } from '@/lib/api';
 import { readWorkbook } from '@/lib/importer';
 import { logAudit } from '@/lib/audit';
 import { MONTH_RE, snapshotOf } from '@/lib/financeAccess';
@@ -30,10 +30,14 @@ const toMonth = (v: any): string => {
  * A row is skipped, with the reason, when its company is unknown, its month is
  * waiting for approval or its numbers are invalid; the rest still load.
  * dryRun=true reports what would happen and writes nothing.
+ * Target columns need finance.targets and actual columns finance.enter; a row
+ * that fills a column the person may not set is skipped with the reason.
  */
 export const POST = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'finance.enter');
+  const canTargets = ctx.perms.has('finance.targets');
+  const canActuals = ctx.perms.has('finance.enter');
+  if (!canTargets && !canActuals) throw new ApiError(403, 'You do not have permission to perform this action.');
   const form = await req.formData();
   const file = form.get('file');
   const dryRun = String(form.get('dryRun') || 'true') !== 'false';
@@ -65,6 +69,14 @@ export const POST = wrap(async (req: NextRequest) => {
     if (!MONTH_RE.test(month)) { errors.push({ row: line, error: 'Month must look like 2026-12.' }); continue; }
     if (Object.values(nums).some((v) => v === 'bad')) { errors.push({ row: line, error: 'A figure is not a number.' }); continue; }
     if (Object.values(nums).every((v) => v === null)) { errors.push({ row: line, error: 'No figures on this row.' }); continue; }
+    if (!canTargets && (nums.salesTarget !== null || nums.ebitdaTarget !== null)) {
+      errors.push({ row: line, error: 'Targets are filled in, but you may only enter actuals - leave the target columns empty.' });
+      continue;
+    }
+    if (!canActuals && (nums.salesActual !== null || nums.ebitdaActual !== null)) {
+      errors.push({ row: line, error: 'Actuals are filled in, but you may only set targets - leave the actual columns empty.' });
+      continue;
+    }
     const n = nums as { salesTarget: number | null; salesActual: number | null; ebitdaTarget: number | null; ebitdaActual: number | null };
     const pr = draftProblems(n);
     if (pr.length) { errors.push({ row: line, error: pr.join(' ') }); continue; }

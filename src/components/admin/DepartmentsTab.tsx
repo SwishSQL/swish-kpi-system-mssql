@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import { quarterLabel, shiftQuarter } from '@/lib/companies';
+import ConfirmRemove from '@/components/admin/ConfirmRemove';
 
 export default function DepartmentsTab() {
   const { can } = useApp();
@@ -19,6 +20,8 @@ export default function DepartmentsTab() {
   const [form, setForm] = useState({ code: '', name: '', departmentManagerEmployeeId: '', companyId: '' });
   // null = closed. Holds the row being edited plus its working values.
   const [edit, setEdit] = useState<any>(null);
+  const [removing, setRemoving] = useState<any>(null);
+  const [ok, setOk] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
 
@@ -133,6 +136,7 @@ export default function DepartmentsTab() {
   return (
     <div className="space-y-3">
       {msg && <div className="text-sm px-3 py-2 rounded-md border bg-red-50 border-red-200 text-red-700">{msg}</div>}
+      {ok && <div className="text-sm px-3 py-2 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-700" onClick={() => setOk('')}>{ok}</div>}
 
       <div className="flex flex-wrap items-center gap-2">
         <input className="input flex-1 min-w-[170px] sm:flex-none sm:w-56" placeholder="Search name or code…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -208,6 +212,9 @@ export default function DepartmentsTab() {
                 <button className={`btn-xs ${d.isActive ? 'btn-danger' : 'btn-primary'}`} onClick={() => patch(d.id, { isActive: !d.isActive })}>
                   {d.isActive ? 'Deactivate' : 'Activate'}
                 </button>
+                {can('departments.delete') && (
+                  <button className="btn-secondary btn-xs !text-red-600" onClick={() => setRemoving(d)}>Remove</button>
+                )}
               </div>
             ) : canManageBrands ? (
               <div className="flex gap-1.5 mt-2.5">
@@ -259,6 +266,9 @@ export default function DepartmentsTab() {
                     <button className={`btn-xs ${d.isActive ? 'btn-danger' : 'btn-primary'}`} onClick={() => patch(d.id, { isActive: !d.isActive })}>
                       {d.isActive ? 'Deactivate' : 'Activate'}
                     </button>
+                    {can('departments.delete') && (
+                      <button className="btn-secondary btn-xs ml-1 !text-red-600" onClick={() => setRemoving(d)}>Remove</button>
+                    )}
                   </td>
                 ) : canManageBrands ? (
                   <td className="table-td whitespace-nowrap">
@@ -270,6 +280,27 @@ export default function DepartmentsTab() {
           </tbody>
         </table>
       </div>
+
+      {removing && (
+        <ConfirmRemove
+          title={`Remove ${removing.name}?`}
+          confirmLabel="Remove department"
+          onClose={() => setRemoving(null)}
+          onConfirm={async () => {
+            const r = await api(`/api/departments/${removing.id}`, { method: 'DELETE', body: {} });
+            setRemoving(null);
+            setMsg('');
+            setOk(`✔ ${r.name} removed.`);
+            load();
+          }}
+        >
+          <p>The department is deleted for good, with its brand links and reminder history.</p>
+          <p className="text-[12px] text-slate-500">
+            Only an empty department can be removed: no employees (active or inactive) and no KPIs in the library.
+            {removing.employeeCount > 0 && <> It has <b>{removing.employeeCount}</b> active employee{removing.employeeCount === 1 ? '' : 's'} now - move them first.</>}
+          </p>
+        </ConfirmRemove>
+      )}
 
       {/* Edit — opens over the row, like the other admin screens */}
       {edit && (

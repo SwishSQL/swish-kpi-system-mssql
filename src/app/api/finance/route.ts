@@ -53,6 +53,7 @@ export const GET = wrap(async (req: NextRequest) => {
     quarter,
     companies: out,
     can: {
+      targets: ctx.perms.has('finance.targets'),
       enter: ctx.perms.has('finance.enter'),
       approve: ctx.perms.has('finance.approve'),
     },

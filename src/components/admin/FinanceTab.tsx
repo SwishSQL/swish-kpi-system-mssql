@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
 
 const STATUS: Record<string, { label: string; cls: string }> = {
@@ -35,6 +35,8 @@ const ratio = (a: string, t: string) => {
 };
 
 export default function FinanceTab() {
+  // Actuals are entered month by month; targets are set apart, for a whole year.
+  const [view, setView] = useState<'actuals' | 'targets'>('actuals');
   const [month, setMonth] = useState(thisMonth());
   const [data, setData] = useState<any>(null);
   const [msg, setMsg] = useState('');
@@ -53,7 +55,7 @@ export default function FinanceTab() {
   }, [month]);
   useEffect(load, [load]);
 
-  const can = data?.can ?? { enter: false, approve: false };
+  const can = data?.can ?? { targets: false, enter: false, approve: false };
 
   function open(c: any) {
     const r = c.record;
@@ -61,8 +63,8 @@ export default function FinanceTab() {
     setHistory(null);
     setEdit(c);
     setForm({
-      salesTarget: r?.salesTarget ?? '', salesActual: r?.salesActual ?? '',
-      ebitdaTarget: r?.ebitdaTarget ?? '', ebitdaActual: r?.ebitdaActual ?? '',
+      salesActual: r?.salesActual ?? '',
+      ebitdaActual: r?.ebitdaActual ?? '',
       evidence: r?.evidence ?? '', note: r?.status === 'REJECTED' ? '' : r?.note ?? '',
     });
     if (r?.id) api(`/api/finance/events?id=${r.id}`).then((x) => setHistory(x.events)).catch(() => {});
@@ -77,8 +79,8 @@ export default function FinanceTab() {
         method: 'POST',
         body: {
           companyId: edit.companyId, month,
-          salesTarget: numOrNull(form.salesTarget), salesActual: numOrNull(form.salesActual),
-          ebitdaTarget: numOrNull(form.ebitdaTarget), ebitdaActual: numOrNull(form.ebitdaActual),
+          salesActual: numOrNull(form.salesActual),
+          ebitdaActual: numOrNull(form.ebitdaActual),
           evidence: form.evidence, note: form.note, submit,
         },
       });
@@ -113,20 +115,45 @@ export default function FinanceTab() {
   const r = edit?.record;
   const submitted = r?.status === 'SUBMITTED';
   const published = r?.status === 'PUBLISHED';
-  const sp = ratio(String(form.salesActual ?? ''), String(form.salesTarget ?? ''));
-  const ep = ratio(String(form.ebitdaActual ?? ''), String(form.ebitdaTarget ?? ''));
+  const sp = ratio(String(form.salesActual ?? ''), String(r?.salesTarget ?? ''));
+  const ep = ratio(String(form.ebitdaActual ?? ''), String(r?.ebitdaTarget ?? ''));
+  const targetsMissing = r?.salesTarget == null || r?.ebitdaTarget == null;
 
   const companies: any[] = data?.companies ?? [];
   const count = (s: string) => companies.filter((c) => c.record?.status === s).length;
 
   return (
     <div className="space-y-4">
+      <div className="flex gap-1 border-b border-slate-200">
+        {(
+          [
+            ['actuals', 'Monthly actuals'],
+            ['targets', 'Targets'],
+          ] as const
+        ).map(([v, label]) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => setView(v)}
+            className={`px-3 py-1.5 text-[13px] font-semibold border-b-2 -mb-px ${
+              view === v ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view === 'targets' ? (
+        <TargetsGrid onSaved={load} />
+      ) : (
+      <>
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-xs text-slate-500">Reporting month</label>
         <input type="month" className="input" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
         <span className="badge bg-blue-100 text-blue-700">Confidential · amounts visible to finance only</span>
         <div className="flex-1" />
-        {can.enter && (
+        {(can.enter || can.targets) && (
           <>
             <a className="btn-secondary" href={`/api/finance/template?month=${month}`}>↓ Monthly template</a>
             <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" className="hidden"
@@ -156,9 +183,9 @@ export default function FinanceTab() {
           </div>
 
           <div className="text-xs text-slate-500 bg-blue-50 border border-blue-100 rounded-md px-3 py-2">
-            Enter each brand&apos;s monthly Sales and EBITDA target and actual. Targets can be saved before the actuals arrive.
-            Only <b>published</b> months count towards a scorecard, and the group is entered as its own reporting scope
-            (it is not the sum of its brands).
+            Enter each brand&apos;s monthly Sales and EBITDA <b>actuals</b> here. The <b>targets</b> they are measured
+            against are set apart, for the whole year, under <b>Targets</b>. Only <b>published</b> months count towards a
+            scorecard, and the group is entered as its own reporting scope (it is not the sum of its brands).
           </div>
 
           <div className="card table-scroll">
@@ -185,7 +212,7 @@ export default function FinanceTab() {
                       <td className="table-td"><span className={`badge ${s.cls}`}>{s.label}</span></td>
                       <td className="table-td whitespace-nowrap">
                         <button className="btn-primary btn-xs" onClick={() => open(c)}>
-                          {c.record?.status === 'SUBMITTED' ? (can.approve ? 'Review' : 'View') : c.record?.status === 'PUBLISHED' ? (can.enter ? 'View / revise' : 'View') : can.enter ? 'Enter' : 'View'}
+                          {c.record?.status === 'SUBMITTED' ? (can.approve ? 'Review' : 'View') : c.record?.status === 'PUBLISHED' ? (can.enter ? 'View / revise' : 'View') : can.enter ? 'Enter actuals' : 'View'}
                         </button>
                       </td>
                     </tr>
@@ -224,6 +251,8 @@ export default function FinanceTab() {
           </div>
         </>
       )}
+      </>
+      )}
 
       {edit && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => !busy && setEdit(null)}>
@@ -245,10 +274,20 @@ export default function FinanceTab() {
                 <div><label className="label">{label}</label>
                   <input className="input w-full" type="number" step="any" disabled={lock} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></div>
               );
+              const t = (v: number | null | undefined, label: string) => (
+                <div><label className="label">{label}</label>
+                  <div className="input w-full bg-slate-50 text-slate-600" title="Set under Targets">{nf(v)}</div></div>
+              );
               return (
                 <div className="grid grid-cols-2 gap-3">
-                  {f('salesTarget', 'Sales target')}{f('salesActual', 'Sales actual')}
-                  {f('ebitdaTarget', 'EBITDA target')}{f('ebitdaActual', 'EBITDA actual')}
+                  {t(r?.salesTarget, 'Sales target')}{f('salesActual', 'Sales actual')}
+                  {t(r?.ebitdaTarget, 'EBITDA target')}{f('ebitdaActual', 'EBITDA actual')}
+                  {targetsMissing && (
+                    <div className="col-span-2 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">
+                      The targets for this month are not set yet. Actuals can be saved as a draft, but the month can only be
+                      submitted once its targets are in, under <b>Targets</b>.
+                    </div>
+                  )}
                   <div className="card p-2"><div className="text-[11px] text-slate-500">Sales achievement</div><div className="text-xl font-bold">{pf(sp)}</div></div>
                   <div className="card p-2"><div className="text-[11px] text-slate-500">EBITDA achievement</div><div className="text-xl font-bold">{pf(ep)}</div></div>
                   <div className="col-span-2"><label className="label">Supporting financial report / reference</label>
@@ -273,7 +312,7 @@ export default function FinanceTab() {
               )}
               {!submitted && can.enter && (
                 <>
-                  <button className="btn-secondary" disabled={busy} onClick={() => save(false)}>Save draft / targets</button>
+                  <button className="btn-secondary" disabled={busy} onClick={() => save(false)}>Save draft</button>
                   <button className="btn-primary" disabled={busy} onClick={() => save(true)}>Submit for approval</button>
                 </>
               )}
@@ -307,7 +346,10 @@ export default function FinanceTab() {
                     {imp.errors.slice(0, 50).map((e: any, i: number) => <li key={i}>Row {e.row}: {e.error}</li>)}
                   </ul>
                 )}
-                <p className="text-[11px] text-slate-400">Rows load as drafts and still need to be submitted and approved. Blank cells keep the value already saved.</p>
+                <p className="text-[11px] text-slate-400">
+                  Rows load as drafts and still need to be submitted and approved. Blank cells keep the value already saved.
+                  Target columns need the Set brand targets permission, actual columns Enter brand actuals.
+                </p>
               </>
             )}
             <div className="flex gap-2 justify-end">
@@ -319,6 +361,183 @@ export default function FinanceTab() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * A year of targets at once: one row per brand and metric, one column per
+ * month. Only changed cells are sent. A month waiting for approval or in a
+ * locked period cannot change; changing a published month withdraws it.
+ */
+function TargetsGrid({ onSaved }: { onSaved: () => void }) {
+  const [year, setYear] = useState(new Date().getFullYear());
+  const [data, setData] = useState<any>(null);
+  // Edited cells: "companyId|month|salesTarget" -> the text typed.
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [ok, setOk] = useState('');
+  const [skipped, setSkipped] = useState<string[]>([]);
+
+  const load = useCallback(() => {
+    setMsg('');
+    api(`/api/finance/targets?year=${year}`)
+      .then((r) => { setData(r); setDraft({}); })
+      .catch((e) => { setData(null); setMsg(e.message); });
+  }, [year]);
+  useEffect(load, [load]);
+
+  const canSet = !!data?.canSet;
+  const locked = new Set<string>(data?.lockedMonths ?? []);
+  const key = (companyId: string, month: string, k: string) => `${companyId}|${month}|${k}`;
+  const original = (cell: any, k: 'salesTarget' | 'ebitdaTarget') => (cell[k] == null ? '' : String(cell[k]));
+  const shown = (companyId: string, cell: any, k: 'salesTarget' | 'ebitdaTarget') =>
+    draft[key(companyId, cell.month, k)] ?? original(cell, k);
+
+  const changes = useMemo(() => {
+    type Cell = { companyId: string; month: string; salesTarget?: number | null; ebitdaTarget?: number | null };
+    const out = new Map<string, Cell>();
+    for (const b of data?.brands ?? []) {
+      for (const cell of b.months) {
+        for (const k of ['salesTarget', 'ebitdaTarget'] as const) {
+          const v = draft[key(b.companyId, cell.month, k)];
+          if (v === undefined || v.trim() === original(cell, k)) continue;
+          const id = `${b.companyId}|${cell.month}`;
+          const row: Cell = out.get(id) ?? { companyId: b.companyId, month: cell.month };
+          row[k] = v.trim() === '' ? null : Number(v);
+          out.set(id, row);
+        }
+      }
+    }
+    return [...out.values()];
+  }, [data, draft]);
+  const invalid = changes.some((c) => [c.salesTarget, c.ebitdaTarget].some((v) => v != null && !Number.isFinite(v)));
+  const withdrawing = changes.filter((c) => {
+    const cell = data?.brands.find((b: any) => b.companyId === c.companyId)?.months.find((m: any) => m.month === c.month);
+    return cell?.status === 'PUBLISHED';
+  }).length;
+
+  async function save() {
+    setBusy(true); setMsg(''); setOk(''); setSkipped([]);
+    try {
+      const r = await api('/api/finance/targets', { body: { cells: changes } });
+      setOk(`${r.saved} month${r.saved === 1 ? '' : 's'} of targets saved${r.withdrawn ? `; ${r.withdrawn} published month${r.withdrawn === 1 ? ' was' : 's were'} withdrawn for re-approval` : ''}.`);
+      setSkipped((r.skipped ?? []).map((x: any) => x.error));
+      load();
+      onSaved();
+    } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  }
+
+  const total = (b: any, k: 'salesTarget' | 'ebitdaTarget') => {
+    let sum = 0;
+    let any = false;
+    for (const cell of b.months) {
+      const v = shown(b.companyId, cell, k);
+      if (v.trim() !== '' && Number.isFinite(Number(v))) { sum += Number(v); any = true; }
+    }
+    return any ? sum : null;
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-xs text-slate-500">Year</label>
+        <select className="input" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+          {[-1, 0, 1].map((d) => new Date().getFullYear() + d).map((y) => <option key={y} value={y}>{y}</option>)}
+        </select>
+        <span className="badge bg-blue-100 text-blue-700">Confidential · amounts visible to finance only</span>
+        <div className="flex-1" />
+        {canSet && (
+          <>
+            {changes.length > 0 && <span className="text-[12px] text-slate-500">{changes.length} month{changes.length === 1 ? '' : 's'} changed</span>}
+            {changes.length > 0 && <button className="btn-secondary" disabled={busy} onClick={() => setDraft({})}>Discard</button>}
+            <button className="btn-primary" disabled={busy || changes.length === 0 || invalid} onClick={save}>{busy ? 'Saving…' : 'Save targets'}</button>
+          </>
+        )}
+      </div>
+
+      {msg && <div className="text-sm px-3 py-2 rounded-md border bg-red-50 border-red-200 text-red-700">{msg}</div>}
+      {ok && <div className="text-sm px-3 py-2 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-700">✔ {ok}</div>}
+      {skipped.length > 0 && (
+        <ul className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2 space-y-0.5">
+          {skipped.map((e, i) => <li key={i}>Not saved - {e}</li>)}
+        </ul>
+      )}
+      {withdrawing > 0 && (
+        <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">
+          {withdrawing} of the changed months {withdrawing === 1 ? 'is' : 'are'} published. Saving withdraws {withdrawing === 1 ? 'its' : 'their'} percentage
+          from the scorecard until the month is approved again.
+        </div>
+      )}
+
+      <div className="text-xs text-slate-500 bg-blue-50 border border-blue-100 rounded-md px-3 py-2">
+        Set each brand&apos;s monthly Sales and EBITDA targets for the year. The actuals are entered month by month under
+        <b> Monthly actuals</b> and measured against these. {canSet ? 'Empty a cell to clear a target.' : 'You can see the targets; setting them needs the Set brand targets permission.'}
+      </div>
+
+      {data && (
+        <div className="card table-scroll">
+          <table className="w-full min-w-[1250px]">
+            <thead className="bg-slate-50">
+              <tr>
+                <th className="table-th">Brand</th>
+                <th className="table-th">Target</th>
+                {data.months.map((m: string, i: number) => (
+                  <th key={m} className="table-th text-right" title={locked.has(m) ? 'Period locked' : ''}>
+                    {MONTH_SHORT[i]}{locked.has(m) ? ' 🔒' : ''}
+                  </th>
+                ))}
+                <th className="table-th text-right">Year</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.brands.map((b: any) =>
+                (['salesTarget', 'ebitdaTarget'] as const).map((k, idx) => (
+                  <tr key={`${b.companyId}-${k}`} className={idx === 0 ? 'border-t border-slate-200' : ''}>
+                    {idx === 0 && (
+                      <td className="table-td align-top" rowSpan={2}>
+                        <div className="font-medium">{b.name}</div>
+                        <div className="text-[10px] font-mono text-slate-400">{b.code}</div>
+                      </td>
+                    )}
+                    <td className="table-td text-xs text-slate-500 whitespace-nowrap">{k === 'salesTarget' ? 'Sales' : 'EBITDA'}</td>
+                    {b.months.map((cell: any) => {
+                      const waiting = cell.status === 'SUBMITTED';
+                      const published = cell.status === 'PUBLISHED';
+                      const disabled = !canSet || waiting || locked.has(cell.month);
+                      const v = shown(b.companyId, cell, k);
+                      const changed = draft[key(b.companyId, cell.month, k)] !== undefined && v.trim() !== original(cell, k);
+                      return (
+                        <td key={cell.month} className="px-1 py-1">
+                          <input
+                            className={`input !py-0.5 !px-1.5 !text-xs w-[84px] text-right ${changed ? '!border-brand-500 bg-brand-50' : published ? '!border-emerald-300' : ''}`}
+                            type="number"
+                            step="any"
+                            disabled={disabled}
+                            title={waiting ? 'Waiting for approval - cannot change' : published ? 'Published - changing it withdraws the month until re-approved' : ''}
+                            value={v}
+                            onChange={(e) => setDraft({ ...draft, [key(b.companyId, cell.month, k)]: e.target.value })}
+                          />
+                        </td>
+                      );
+                    })}
+                    <td className="table-td text-right text-xs font-semibold text-slate-700">{nf(total(b, k))}</td>
+                  </tr>
+                ))
+              )}
+              {data.brands.length === 0 && (
+                <tr><td colSpan={15} className="table-td text-center text-slate-400">No active brands yet - add them on the Brands page.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-[11px] text-slate-400">
+        Green outline: the month is published. Greyed out: waiting for approval, or the period is locked. Amounts in KWD.
+      </p>
     </div>
   );
 }

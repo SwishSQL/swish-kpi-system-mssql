@@ -18,6 +18,48 @@ const patchSchema = z.object({
   brandEffectiveQuarter: z.string().optional(),
 });
 
+/**
+ * Deletes a department that nothing hangs off: no employees (active or not) and
+ * no KPIs in the library. Otherwise the answer says what to move first, and
+ * Deactivate stays the way to retire it with its history.
+ */
+export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
+  const ctx = await getCtx(req);
+  requirePerm(ctx, 'departments.delete');
+  const dept = await db.department.findUnique({
+    where: { id: params.id },
+    include: { _count: { select: { employees: true, kpis: true } } },
+  });
+  if (!dept) throw new ApiError(404, 'Department not found.');
+  const { employees, kpis } = dept._count;
+  if (employees > 0 || kpis > 0) {
+    const parts = [
+      employees > 0 ? `${employees} employee${employees === 1 ? '' : 's'} (active or not)` : '',
+      kpis > 0 ? `${kpis} KPI${kpis === 1 ? '' : 's'} in the library` : '',
+    ].filter(Boolean);
+    throw new ApiError(
+      409,
+      `${dept.name} still has ${parts.join(' and ')}. Move ${employees > 0 ? 'the employees to another department under Users' : ''}${employees > 0 && kpis > 0 ? ' and ' : ''}${kpis > 0 ? 'the KPIs to another responsible department in the KPI Library' : ''} first, or Deactivate the department to retire it with its history.`,
+      'DEPARTMENT_IN_USE'
+    );
+  }
+  await db.$transaction(async (tx) => {
+    await tx.departmentCompany.deleteMany({ where: { departmentId: dept.id } });
+    await tx.submissionReminder.deleteMany({ where: { departmentId: dept.id } });
+    await tx.department.delete({ where: { id: dept.id } });
+    await logAudit(tx, {
+      userId: ctx.user.id,
+      action: 'DEPARTMENT_DELETED',
+      entityType: 'Department',
+      entityId: dept.id,
+      oldValues: { code: dept.code, name: dept.name, departmentManagerEmployeeId: dept.departmentManagerEmployeeId, isActive: dept.isActive },
+      ipAddress: ctx.ip,
+      userAgent: ctx.ua,
+    });
+  });
+  return NextResponse.json({ ok: true, name: dept.name });
+});
+
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
   const body = patchSchema.parse(await req.json());

@@ -1,8 +1,10 @@
 import { Ctx, ApiError } from './api';
 
-/** The page and the amounts: finance.view, finance.enter or finance.approve. */
+/** The page and the amounts: finance.view, finance.targets, finance.enter or finance.approve. */
 export function canSeeFinance(ctx: Ctx) {
-  return ctx.perms.has('finance.view') || ctx.perms.has('finance.enter') || ctx.perms.has('finance.approve');
+  return (
+    ctx.perms.has('finance.view') || ctx.perms.has('finance.targets') || ctx.perms.has('finance.enter') || ctx.perms.has('finance.approve')
+  );
 }
 
 export function requireFinanceAccess(ctx: Ctx) {

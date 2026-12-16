@@ -33,6 +33,7 @@ export default function ScorecardPage() {
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
+  const [deptFilter, setDeptFilter] = useState('');
 
   useEffect(() => {
     setErr('');
@@ -52,9 +53,47 @@ export default function ScorecardPage() {
   const years = useMemo(() => { const y = now.getFullYear(); return [y - 2, y - 1, y, y + 1]; }, []); // eslint-disable-line
 
   const rows = useMemo(
-    () => (data?.employees ?? []).filter((e: any) => !companyFilter || (companyFilter === 'none' ? !e.company : e.company?.id === companyFilter)),
-    [data, companyFilter]
+    () =>
+      (data?.employees ?? []).filter(
+        (e: any) =>
+          (!companyFilter || (companyFilter === 'none' ? !e.company : e.company?.id === companyFilter)) &&
+          (!deptFilter || (e.department ?? '') === deptFilter)
+      ),
+    [data, companyFilter, deptFilter]
   );
+  const deptOptions = useMemo(
+    () => [...new Set<string>((data?.employees ?? []).map((e: any) => e.department ?? ''))].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b))),
+    [data]
+  );
+  // The team list department by department, each with its average: KPI is the
+  // mean of the approved individual scores; Sales/EBITDA follow the brand, so
+  // they are shown when the whole department shares one.
+  const deptGroups = useMemo(() => {
+    const by = new Map<string, any[]>();
+    for (const e of rows) {
+      const k = e.department ?? '';
+      by.set(k, [...(by.get(k) ?? []), e]);
+    }
+    const avg = (xs: (number | null)[]) => {
+      const v = xs.filter((x): x is number => x != null);
+      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+    };
+    return [...by.entries()]
+      .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+      .map(([name, people]) => {
+        const brands = new Set(people.map((e) => e.company?.id ?? ''));
+        const one = brands.size === 1 ? people[0] : null;
+        return {
+          name,
+          people: [...people].sort((a, b) => a.name.localeCompare(b.name)),
+          brand: one ? one.company?.name ?? 'No brand' : 'Several brands',
+          salesPct: one ? one.salesPct : null,
+          ebitdaPct: one ? one.ebitdaPct : null,
+          kpiAvg: avg(people.map((e) => e.kpiScore)),
+          scored: people.filter((e) => e.kpiScore != null).length,
+        };
+      });
+  }, [rows]);
   const companyOptions = useMemo(() => {
     const m = new Map<string, string>();
     for (const e of data?.employees ?? []) if (e.company) m.set(e.company.id, e.company.name);
@@ -85,7 +124,15 @@ export default function ScorecardPage() {
         {data?.canPickEmployee && (
           <div className="min-w-[220px] flex-1 sm:flex-none"><label className="label">View employee</label>
             <select className="input w-full" value={s?.employeeId ?? ''} onChange={(e) => setEmpId(e.target.value)}>
-              {data.employees.map((e: any) => <option key={e.employeeId} value={e.employeeId}>{e.name} · {e.company?.name ?? 'No brand'} · {e.department ?? '—'}</option>)}
+              {[...new Set<string>(data.employees.map((e: any) => e.department ?? ''))]
+                .sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+                .map((d) => (
+                  <optgroup key={d || '_none'} label={d || 'No department'}>
+                    {data.employees
+                      .filter((e: any) => (e.department ?? '') === d)
+                      .map((e: any) => <option key={e.employeeId} value={e.employeeId}>{e.name} · {e.company?.name ?? 'No brand'}</option>)}
+                  </optgroup>
+                ))}
             </select></div>
         )}
         <div className="flex-1" />
@@ -179,22 +226,42 @@ export default function ScorecardPage() {
       {data?.canPickEmployee && (
         <section className="card">
           <div className="p-4 flex flex-wrap items-center gap-2">
-            <div className="flex-1"><h2 className="font-semibold text-slate-800">Employee scorecards</h2><div className="text-xs text-slate-500">Select an employee to open their quarterly scorecard.</div></div>
+            <div className="flex-1"><h2 className="font-semibold text-slate-800">Employee scorecards by department</h2><div className="text-xs text-slate-500">Select an employee to open their quarterly scorecard. Each department shows its average KPI score.</div></div>
+            <select className="input" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+              <option value="">All departments</option>
+              {deptOptions.map((d) => <option key={d || '_none'} value={d}>{d || 'No department'}</option>)}
+            </select>
             <select className="input" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
               <option value="">All brands</option><option value="none">No brand</option>
               {companyOptions.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
             </select>
           </div>
           <div className="table-scroll"><table className="w-full min-w-[700px]">
-            <thead className="bg-slate-50"><tr>{['Employee', 'Brand', 'Department', 'Sales', 'EBITDA', 'KPI', 'KPI status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
-            <tbody>{rows.map((e: any) => (
-              <tr key={e.employeeId} className="border-t border-slate-100">
-                <td className="table-td"><button className="text-teal-700 hover:underline text-left" onClick={() => { setEmpId(e.employeeId); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>{e.name}</button><div className="text-[10px] font-mono text-slate-400">{e.employeeId}</div></td>
-                <td className="table-td text-xs">{e.company?.name ?? <span className="badge bg-amber-100 text-amber-700">No brand</span>}</td>
-                <td className="table-td text-xs">{e.department ?? '—'}</td>
-                <td className="table-td">{pf(e.salesPct)}</td><td className="table-td">{pf(e.ebitdaPct)}</td><td className="table-td">{pf(e.kpiScore)}</td>
-                <td className="table-td text-xs">{e.kpiStatus === 'NO_APPROVED_SCORE' ? 'No approved score' : e.kpiStatus === 'PROVISIONAL' ? 'Provisional' : 'Complete'}</td>
-              </tr>))}</tbody>
+            <thead className="bg-slate-50"><tr>{['Employee', 'Brand', 'Sales', 'EBITDA', 'KPI', 'KPI status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
+            {deptGroups.map((g) => (
+              <tbody key={g.name || '_none'}>
+                <tr className="bg-slate-50/80 border-t-2 border-slate-200">
+                  <td className="px-3 py-2">
+                    <div className="text-[13px] font-semibold text-slate-800">{g.name || 'No department'}</div>
+                    <div className="text-[11px] text-slate-500">{g.people.length} employee{g.people.length === 1 ? '' : 's'} · {g.scored} with a KPI score</div>
+                  </td>
+                  <td className="px-3 py-2 text-xs text-slate-600">{g.brand}</td>
+                  <td className="px-3 py-2 text-[13px] font-semibold">{pf(g.salesPct)}</td>
+                  <td className="px-3 py-2 text-[13px] font-semibold">{pf(g.ebitdaPct)}</td>
+                  <td className="px-3 py-2 text-[13px] font-semibold" title="Average of the employees' quarter KPI scores; employees without an approved score are left out">{pf(g.kpiAvg)}</td>
+                  <td className="px-3 py-2 text-[11px] text-slate-400">Department average</td>
+                </tr>
+                {g.people.map((e: any) => (
+                  <tr key={e.employeeId} className="border-t border-slate-100">
+                    <td className="table-td pl-6"><button className="text-teal-700 hover:underline text-left" onClick={() => { setEmpId(e.employeeId); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>{e.name}</button><div className="text-[10px] font-mono text-slate-400">{e.employeeId}</div></td>
+                    <td className="table-td text-xs">{e.company?.name ?? <span className="badge bg-amber-100 text-amber-700">No brand</span>}</td>
+                    <td className="table-td">{pf(e.salesPct)}</td><td className="table-td">{pf(e.ebitdaPct)}</td><td className="table-td">{pf(e.kpiScore)}</td>
+                    <td className="table-td text-xs">{e.kpiStatus === 'NO_APPROVED_SCORE' ? 'No approved score' : e.kpiStatus === 'PROVISIONAL' ? 'Provisional' : 'Complete'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            ))}
+            {deptGroups.length === 0 && <tbody><tr><td colSpan={6} className="table-td text-center text-slate-400">No employees match.</td></tr></tbody>}
           </table></div>
         </section>
       )}
