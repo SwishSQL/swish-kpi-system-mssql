@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
+import ConfirmRemove from '@/components/admin/ConfirmRemove';
 
 const ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPLIANCE_SPECIALIST', 'HR_ADMIN', 'EMPLOYEE'];
 
@@ -27,6 +28,7 @@ export default function UsersTab() {
   // to it and say whose account is being created.
   const [prefilledFor, setPrefilledFor] = useState<string | null>(null);
   const [editing, setEditing] = useState<any>(null);
+  const [removing, setRemoving] = useState<any>(null);
   const createFormRef = useRef<HTMLFormElement>(null);
 
   // The page scrolls inside <main>, not the window, so scrolling the window
@@ -207,6 +209,9 @@ export default function UsersTab() {
         <button className={`btn-xs ${u.isActive ? 'btn-danger' : 'btn-primary'}`} onClick={() => patch(u.id, { isActive: !u.isActive })}>
           {u.isActive ? 'Deactivate' : 'Activate'}
         </button>
+      )}
+      {can('users.delete') && u.employeeProfileId && (
+        <button className="btn-secondary btn-xs !text-red-600" onClick={() => setRemoving(u)}>Remove</button>
       )}
     </>
   );
@@ -442,6 +447,29 @@ export default function UsersTab() {
           </tbody>
         </table>
       </div>
+
+      {removing && (
+        <ConfirmRemove
+          title={`Remove ${removing.fullName}?`}
+          confirmLabel="Remove user"
+          onClose={() => setRemoving(null)}
+          onConfirm={async () => {
+            const r = await api(`/api/employees/${removing.employeeProfileId}`, { method: 'DELETE', body: {} });
+            setRemoving(null);
+            setMsg(r.mode === 'deleted' ? `✔ ${r.employeeName} removed.` : `✔ ${r.employeeName} deactivated, not deleted: ${r.reason}`);
+            load();
+          }}
+        >
+          <p>
+            If nothing is recorded against <b>{removing.fullName}</b> ({removing.employeeId}), their login and employee
+            record are deleted, with any KPI assignments.
+          </p>
+          <p className="text-[12px] text-slate-500">
+            Anyone with KPI results, or who manages a department, is deactivated instead so their history stays. Someone
+            with people reporting to them must have that team moved under Hierarchy first.
+          </p>
+        </ConfirmRemove>
+      )}
 
       {editing && (
         <div

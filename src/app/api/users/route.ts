@@ -79,6 +79,7 @@ export const GET = wrap(async (req: NextRequest) => {
     })),
     users: users.map((u) => ({
       id: u.id,
+      employeeProfileId: u.employeeProfile?.id ?? null,
       employeeId: u.employeeId,
       fullName: u.fullName,
       email: u.email,

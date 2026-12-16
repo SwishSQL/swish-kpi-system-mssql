@@ -46,7 +46,52 @@ const patchSchema = z.object({
   effectiveDate: z.string().optional(),
 });
 
-/** Brands are never deleted - only edited or switched off. */
+/**
+ * Deletes a brand that has no financial records and no brands under it. Its
+ * department links go with it, so those departments are left without a brand
+ * (or fall back to the brand they had before). A brand with financial history
+ * can only be deactivated.
+ */
+export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
+  const ctx = await getCtx(req);
+  requirePerm(ctx, 'companies.delete');
+  const company = await db.company.findUnique({
+    where: { id: params.id },
+    include: { _count: { select: { finance: true, subsidiaries: true } } },
+  });
+  if (!company) throw new ApiError(404, 'Brand not found.');
+  if (company._count.finance > 0) {
+    throw new ApiError(
+      409,
+      `${company.name} has ${company._count.finance} month${company._count.finance === 1 ? '' : 's'} of Sales/EBITDA records. Deactivate it instead - financial history is kept.`,
+      'BRAND_HAS_FINANCE'
+    );
+  }
+  if (company._count.subsidiaries > 0) {
+    throw new ApiError(
+      409,
+      `${company._count.subsidiaries} brand${company._count.subsidiaries === 1 ? ' sits' : 's sit'} under ${company.name}. Move ${company._count.subsidiaries === 1 ? 'it' : 'them'} to another group first.`,
+      'BRAND_HAS_CHILDREN'
+    );
+  }
+  const links = await db.departmentCompany.findMany({ where: { companyId: company.id }, select: { departmentId: true } });
+  await db.$transaction(async (tx) => {
+    await tx.departmentCompany.deleteMany({ where: { companyId: company.id } });
+    await tx.company.delete({ where: { id: company.id } });
+    await logAudit(tx, {
+      userId: ctx.user.id,
+      action: 'BRAND_DELETED',
+      entityType: 'Company',
+      entityId: company.id,
+      oldValues: { code: company.code, name: company.name, companyType: company.companyType, departmentIds: [...new Set(links.map((l) => l.departmentId))] },
+      ipAddress: ctx.ip,
+      userAgent: ctx.ua,
+    });
+  });
+  return NextResponse.json({ ok: true, name: company.name, departmentsUnlinked: new Set(links.map((l) => l.departmentId)).size });
+});
+
+/** Brands are edited or switched off here; DELETE above removes an unused one. */
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
   requirePerm(ctx, 'companies.manage');

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import { quarterLabel, shiftQuarter } from '@/lib/companies';
+import ConfirmRemove from '@/components/admin/ConfirmRemove';
 
 // Brands are stored as companies: the group (PARENT) and its brands (SUBSIDIARY).
 const TYPE_LABEL: Record<string, string> = { PARENT: 'Group', SUBSIDIARY: 'Brand' };
@@ -27,6 +28,7 @@ export default function BrandsTab() {
   const [viewing, setViewing] = useState<any>(null);
   const [viewEmployees, setViewEmployees] = useState<any[] | null>(null);
   // Linking departments: the brand, the ticked department ids and the quarter.
+  const [removing, setRemoving] = useState<any>(null);
   const [linking, setLinking] = useState<{ brand: any; ids: Set<string>; quarter: string; filter: string; error: string } | null>(null);
 
   const load = useCallback(() => {
@@ -238,6 +240,9 @@ export default function BrandsTab() {
                       </button>
                     </>
                   )}
+                  {can('companies.delete') && (
+                    <button className="btn-secondary btn-xs ml-1 !text-red-600" onClick={() => setRemoving(c)}>Remove</button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -288,6 +293,31 @@ export default function BrandsTab() {
             </div>
           </form>
         </div>
+      )}
+
+      {removing && (
+        <ConfirmRemove
+          title={`Remove ${removing.name}?`}
+          confirmLabel="Remove brand"
+          onClose={() => setRemoving(null)}
+          onConfirm={async () => {
+            const r = await api(`/api/companies/${removing.id}`, { method: 'DELETE', body: {} });
+            setRemoving(null);
+            setMsg('');
+            setOk(`✔ ${r.name} removed.${r.departmentsUnlinked ? ` ${r.departmentsUnlinked} department${r.departmentsUnlinked === 1 ? ' is' : 's are'} now without a brand.` : ''}`);
+            load();
+          }}
+        >
+          <p>
+            The brand is deleted for good, together with its department links:{' '}
+            {removing.departments.length
+              ? <><b>{removing.departments.map((d: any) => d.name).join(', ')}</b> will have no brand.</>
+              : 'it has no departments.'}
+          </p>
+          <p className="text-[12px] text-slate-500">
+            A brand with Sales/EBITDA records, or with brands under it, cannot be removed - deactivate it instead.
+          </p>
+        </ConfirmRemove>
       )}
 
       {linking && (

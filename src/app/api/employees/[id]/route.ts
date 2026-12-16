@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
+import { wrap, getCtx, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { revokeAllSessions } from '@/lib/auth';
 
@@ -17,9 +17,11 @@ export const dynamic = 'force-dynamic';
  */
 export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'users.deactivate');
-  if (ctx.user.systemRole !== 'SUPER_ADMIN' && ctx.user.systemRole !== 'ADMIN') {
-    throw new ApiError(403, 'Only an administrator can remove an employee.');
+  // users.delete, or - as before that permission existed - an administrator
+  // who may deactivate users.
+  const isAdmin = ctx.user.systemRole === 'SUPER_ADMIN' || ctx.user.systemRole === 'ADMIN';
+  if (!ctx.perms.has('users.delete') && !(isAdmin && ctx.perms.has('users.deactivate'))) {
+    throw new ApiError(403, 'You do not have permission to remove users.');
   }
 
   const profile = await db.employeeProfile.findUnique({
