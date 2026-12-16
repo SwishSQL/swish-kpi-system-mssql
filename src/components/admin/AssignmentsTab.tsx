@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
@@ -100,6 +100,8 @@ export default function AssignmentsTab() {
   // '' = all, 'none' = not classified / not assigned, otherwise a code or id.
   const [pillarFilter, setPillarFilter] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
+  // Department cards first, as on Submissions; "Show all" lists every row.
+  const [listAll, setListAll] = useState(false);
   const [companies, setCompanies] = useState<any[]>([]);
   const [pickerQ, setPickerQ] = useState('');
   const [frequency, setFrequency] = useState(''); // '' = keep each KPI's own
@@ -270,13 +272,50 @@ export default function AssignmentsTab() {
     api('/api/companies').then((r) => setCompanies(r.companies)).catch(() => {});
   }, []);
 
+  const deptCards = useMemo(() => {
+    const by = new Map<string, { id: string; name: string; rows: any[] }>();
+    for (const a of rows) {
+      const id = a.departmentId ?? '_none';
+      const card = by.get(id) ?? { id, name: a.departmentName ?? 'No department', rows: [] as any[] };
+      card.rows.push(a);
+      by.set(id, card);
+    }
+    return [...by.values()]
+      .map((d) => {
+        const people = new Map<string, any>();
+        for (const a of d.rows) people.set(a.employeeProfileId, a);
+        const offWeight = [...people.values()].filter((a) => a.isActive && Math.abs(a.employeeWeightTotal - 100) >= 0.001).length;
+        return {
+          ...d,
+          employees: people.size,
+          active: d.rows.filter((a) => a.isActive).length,
+          inactive: d.rows.filter((a) => !a.isActive).length,
+          offWeight,
+          pendingReview: d.rows.filter((a) => a.pendingEditRequestId).length,
+        };
+      })
+      .sort((a, b) => (a.id === '_none' ? 1 : b.id === '_none' ? -1 : a.name.localeCompare(b.name)));
+  }, [rows]);
+  // Someone who sees one department (a department head) goes straight to its list.
+  const showOverview = !deptFilter && !q && !listAll && !pillarFilter && !companyFilter && deptCards.length > 1;
+
   const shownRows = useMemo(
     () =>
-      rows.filter((a) => {
-        if (pillarFilter === 'none' ? !!a.strategicPillar : pillarFilter && a.strategicPillar !== pillarFilter) return false;
-        if (companyFilter === 'none' ? !!a.companyId : companyFilter && a.companyId !== companyFilter) return false;
-        return true;
-      }),
+      rows
+        .filter((a) => {
+          if (pillarFilter === 'none' ? !!a.strategicPillar : pillarFilter && a.strategicPillar !== pillarFilter) return false;
+          if (companyFilter === 'none' ? !!a.companyId : companyFilter && a.companyId !== companyFilter) return false;
+          return true;
+        })
+        // Department by department (no department last); the server's
+        // employee-then-KPI order is kept inside each.
+        .map((a, i) => ({ a, i }))
+        .sort((x, y) => {
+          const dx = x.a.departmentName ?? '\uffff';
+          const dy = y.a.departmentName ?? '\uffff';
+          return dx === dy ? x.i - y.i : dx.localeCompare(dy);
+        })
+        .map(({ a }) => a),
     [rows, pillarFilter, companyFilter]
   );
 
@@ -734,7 +773,71 @@ export default function AssignmentsTab() {
         </form>
       )}
 
-      <div className="card table-scroll">
+      {showOverview && (
+        <div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
+            <span>
+              <b className="text-slate-700">{deptCards.filter((d) => d.id !== '_none').length}</b> departments ·{' '}
+              <b className="text-slate-700">{new Set(rows.map((a) => a.employeeProfileId)).size}</b> employees ·{' '}
+              <b className="text-slate-700">{rows.filter((a) => a.isActive).length}</b> active KPI assignments in {year}
+            </span>
+            <div className="flex-1" />
+            <button className="text-brand-600 hover:underline" onClick={() => setListAll(true)}>Show all assignments</button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {deptCards.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => { if (d.id === '_none') setListAll(true); else setDeptFilter(d.id); }}
+                className={`text-left rounded-xl border bg-white p-4 shadow-sm transition hover:shadow-md hover:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500 ${
+                  d.offWeight > 0 || d.pendingReview > 0 ? 'border-amber-200' : 'border-slate-200'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 truncate" title={d.name}>{d.name}</div>
+                    <div className="text-[12px] text-slate-500">
+                      {d.active} active KPI{d.active === 1 ? '' : 's'}
+                      {d.inactive > 0 && <span className="text-slate-400"> · {d.inactive} inactive</span>}
+                    </div>
+                  </div>
+                  <span className="text-slate-300 text-lg leading-none">›</span>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-1 text-center">
+                  {(
+                    [
+                      ['Employees', d.employees, 'text-slate-800'],
+                      ['Weights not 100%', d.offWeight, d.offWeight > 0 ? 'text-amber-700' : 'text-slate-400'],
+                      ['Pending review', d.pendingReview, d.pendingReview > 0 ? 'text-amber-700' : 'text-slate-400'],
+                    ] as [string, number, string][]
+                  ).map(([label, n, cls]) => (
+                    <div key={label}>
+                      <div className={`text-base font-bold tabular-nums ${cls}`}>{n}</div>
+                      <div className="text-[9.5px] leading-tight text-slate-400">{label}</div>
+                    </div>
+                  ))}
+                </div>
+              </button>
+            ))}
+            {deptCards.length === 0 && <div className="card p-8 text-center text-sm text-slate-400 sm:col-span-2 xl:col-span-3">No KPI assignments in {year}.</div>}
+          </div>
+        </div>
+      )}
+
+      {!showOverview && (deptFilter || listAll) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setListAll(false); }}>
+            ← All departments
+          </button>
+          <span className="text-[15px] font-semibold text-slate-800">{deptFilter ? deptName || 'Department' : 'All assignments'}</span>
+          <span className="text-[12px] text-slate-500">
+            {new Set(shownRows.map((a) => a.employeeProfileId)).size} employees · {shownRows.length} KPI assignments
+          </span>
+        </div>
+      )}
+
+      <div className={showOverview ? 'hidden' : 'card table-scroll'}>
         <table className="w-full min-w-[950px]">
           <thead className="bg-slate-50">
             <tr>
@@ -756,8 +859,23 @@ export default function AssignmentsTab() {
             </tr>
           </thead>
           <tbody>
-            {shownRows.map((a) => (
-              <tr key={a.id} className="border-t border-slate-100">
+            {shownRows.map((a, i) => (
+              <Fragment key={a.id}>
+              {(i === 0 || shownRows[i - 1].departmentName !== a.departmentName) && (
+                <tr className="bg-slate-50/80 border-t-2 border-slate-200">
+                  <td colSpan={12 + (companies.length > 0 ? 1 : 0) + (canReviewEdits ? 1 : 0) + (canManage ? 1 : 0)} className="px-3 py-1.5 text-[12px] font-semibold text-slate-700">
+                    {a.departmentName ?? 'No department'}
+                    <span className="font-normal text-slate-400 ml-2">
+                      {(() => {
+                        const same = shownRows.filter((x) => x.departmentName === a.departmentName);
+                        const people = new Set(same.map((x) => x.employeeProfileId)).size;
+                        return `${people} employee${people === 1 ? '' : 's'} · ${same.length} KPI${same.length === 1 ? '' : 's'}`;
+                      })()}
+                    </span>
+                  </td>
+                </tr>
+              )}
+              <tr className="border-t border-slate-100">
                 <td className="table-td">
                   <div className="font-medium">{a.employeeName}</div>
                   <div className="text-[10px] text-slate-400 font-mono">{a.employeeId}</div>
@@ -853,6 +971,7 @@ export default function AssignmentsTab() {
                   </td>
                 )}
               </tr>
+              </Fragment>
             ))}
           </tbody>
         </table>

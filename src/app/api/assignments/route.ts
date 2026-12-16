@@ -96,6 +96,7 @@ export const GET = wrap(async (req: NextRequest) => {
       employeeProfileId: a.employeeProfileId,
       employeeId: a.employee.employeeId,
       employeeName: a.employee.fullName,
+      departmentId: a.employee.departmentId ?? null,
       departmentName: a.employee.department?.name ?? null,
       kpiId: a.kpiId,
       kpiCode: a.kpi.kpiCode,
