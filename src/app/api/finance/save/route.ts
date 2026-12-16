@@ -9,12 +9,12 @@ import { draftProblems, submitProblems } from '@/lib/finance';
 export const dynamic = 'force-dynamic';
 
 const num = z.number().finite().nullable();
+// Actuals only: targets are set apart, under Targets (/api/finance/targets),
+// and whatever is stored for the month is what the actuals are checked against.
 const schema = z.object({
   companyId: z.string().min(1),
   month: z.string().regex(MONTH_RE),
-  salesTarget: num,
   salesActual: num,
-  ebitdaTarget: num,
   ebitdaActual: num,
   evidence: z.string().max(1000).default(''),
   note: z.string().max(1000).default(''),
@@ -43,13 +43,21 @@ export const POST = wrap(async (req: NextRequest) => {
     throw new ApiError(409, 'This month is waiting for approval and cannot be edited. Ask the approver to return it first.');
   }
 
-  const nums = { salesTarget: b.salesTarget, salesActual: b.salesActual, ebitdaTarget: b.ebitdaTarget, ebitdaActual: b.ebitdaActual };
+  const nums = {
+    salesTarget: old?.salesTarget ?? null,
+    salesActual: b.salesActual,
+    ebitdaTarget: old?.ebitdaTarget ?? null,
+    ebitdaActual: b.ebitdaActual,
+  };
   const problems = [...draftProblems(nums), ...(b.submit ? submitProblems({ ...nums, evidence: b.evidence }) : [])];
-  if (problems.length) throw new ApiError(400, problems.join(' '));
+  if (problems.length) {
+    const noTargets = b.submit && (nums.salesTarget == null || nums.ebitdaTarget == null);
+    throw new ApiError(400, problems.join(' ') + (noTargets ? ' Targets are set under Targets.' : ''));
+  }
 
   const status = b.submit ? 'SUBMITTED' : 'DRAFT';
   const data = {
-    salesTarget: b.salesTarget, salesActual: b.salesActual, ebitdaTarget: b.ebitdaTarget, ebitdaActual: b.ebitdaActual,
+    salesActual: b.salesActual, ebitdaActual: b.ebitdaActual,
     evidence: b.evidence.trim() || null, note: b.note.trim() || null, status,
     enteredByUserId: ctx.user.id,
     // Revising a published month withdraws it until it is published again.

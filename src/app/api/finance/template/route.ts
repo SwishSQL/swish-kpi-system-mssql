@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { wrap, getCtx, requirePerm } from '@/lib/api';
+import { wrap, getCtx, ApiError } from '@/lib/api';
 import { MONTH_RE } from '@/lib/financeAccess';
 
 export const dynamic = 'force-dynamic';
 
 export const GET = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'finance.enter');
+  if (!ctx.perms.has('finance.enter') && !ctx.perms.has('finance.targets')) {
+    throw new ApiError(403, 'You do not have permission to perform this action.');
+  }
   const month = req.nextUrl.searchParams.get('month') || '';
   const m = MONTH_RE.test(month) ? month : '';
   const companies = await db.company.findMany({ where: { isActive: true }, orderBy: { code: 'asc' } });

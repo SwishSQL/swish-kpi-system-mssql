@@ -23,7 +23,7 @@ export default function AdminPage() {
       [
         { key: 'users', show: can('users.view'), el: <UsersTab /> },
         { key: 'companies', show: can('companies.view'), el: <BrandsTab /> },
-        { key: 'finance', show: can('finance.view') || can('finance.enter') || can('finance.approve'), el: <FinanceTab /> },
+        { key: 'finance', show: can('finance.view') || can('finance.targets') || can('finance.enter') || can('finance.approve'), el: <FinanceTab /> },
         { key: 'departments', show: can('departments.view'), el: <DepartmentsTab /> },
         { key: 'hierarchy', show: can('hierarchy.view') || can('hierarchy.view_department'), el: <HierarchyTab /> },
         { key: 'kpis', show: can('kpi_library.view'), el: <KpisTab /> },
