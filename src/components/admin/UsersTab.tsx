@@ -9,7 +9,7 @@ import ConfirmRemove from '@/components/admin/ConfirmRemove';
 const ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPLIANCE_SPECIALIST', 'HR_ADMIN', 'EMPLOYEE'];
 
 export default function UsersTab() {
-  const { can, departments, setAdminTab } = useApp();
+  const { can, departments, setAdminTab, me } = useApp();
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [noAccount, setNoAccount] = useState<any[]>([]);
   const [q, setQ] = useState('');
@@ -210,7 +210,7 @@ export default function UsersTab() {
           {u.isActive ? 'Deactivate' : 'Activate'}
         </button>
       )}
-      {can('users.delete') && u.employeeProfileId && (
+      {can('users.delete') && u.employeeProfileId && u.id !== me?.user.id && (
         <button className="btn-secondary btn-xs !text-red-600" onClick={() => setRemoving(u)}>Remove</button>
       )}
     </>
