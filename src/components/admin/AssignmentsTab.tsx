@@ -518,8 +518,8 @@ export default function AssignmentsTab() {
         </select>
         {companies.length > 0 && (
           <select className="input" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
-            <option value="">All companies</option>
-            <option value="none">Company Not Assigned</option>
+            <option value="">All brands</option>
+            <option value="none">No brand</option>
             {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         )}
@@ -742,7 +742,7 @@ export default function AssignmentsTab() {
               <th className="table-th">Dept</th>
               <th className="table-th">KPI</th>
               <th className="table-th">Pillar</th>
-              {companies.length > 0 && <th className="table-th">Company</th>}
+              {companies.length > 0 && <th className="table-th">Brand</th>}
               <th className="table-th">Var</th>
               <th className="table-th">Target</th>
               <th className="table-th">Thresh.</th>
@@ -780,7 +780,7 @@ export default function AssignmentsTab() {
                 </td>
                 {companies.length > 0 && (
                   <td className="table-td text-xs">
-                    {a.companyName ?? <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>}
+                    {a.companyName ?? <span className="badge bg-amber-100 text-amber-700">No brand</span>}
                   </td>
                 )}
                 <td className="table-td">{a.varianceIndicator === 'U' ? '↑U' : '↓D'}</td>
@@ -872,7 +872,7 @@ export default function AssignmentsTab() {
               </div>
             )}
             <p className="text-[11px] text-slate-400">
-              Pillar: {pillarLabel(edit.strategicPillar)}{edit.companyName ? ` · Company: ${edit.companyName}` : ''} - both come from the KPI Library and the employee, and cannot be set here.
+              Pillar: {pillarLabel(edit.strategicPillar)}{edit.companyName ? ` · Brand: ${edit.companyName}` : ''} - they come from the KPI Library and the employee's department, and cannot be set here.
             </p>
             {editError && (
               <div role="alert" className="rounded-md bg-red-50 border border-red-200 text-red-700 text-[13px] px-3 py-2">

@@ -2,14 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { computePerformance } from '@/lib/performance';
-import { companyAt } from '@/lib/companies';
+import { currentCompanyMap } from '@/lib/companyQueries';
 import { monthsOfQuarter, quarterResult, ratio } from '@/lib/finance';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Quarterly scorecard: three separate percentages and never a combined score.
- *   Sales / EBITDA - the employee's company for that quarter, from PUBLISHED
+ *   Sales / EBITDA - the brand of the employee's department for that quarter, from PUBLISHED
  *                    months only. Only percentages leave this route, never an
  *                    amount, whoever asks.
  *   KPI            - the existing approved monthly scores, averaged.
@@ -38,13 +38,14 @@ export const GET = wrap(async (req: NextRequest) => {
     throw new ApiError(403, 'You cannot view that employee\'s scorecard.');
   }
 
-  // Company of every listed person for this quarter (history rows, latest <= quarter).
+  // Brand of every listed person for this quarter: their department's brand
+  // (history rows, latest <= quarter).
   const ids = list.map((p) => p.profileId);
-  const links = ids.length ? await db.employeeCompany.findMany({ where: { employeeProfileId: { in: ids } } }) : [];
+  const brandOf = ids.length ? await currentCompanyMap(quarter, ids) : new Map<string, { companyId: string }>();
   const companies = await db.company.findMany();
   const cById = new Map(companies.map((c) => [c.id, c]));
   const companyOf = (profileId: string) => {
-    const link = companyAt(links.filter((l) => l.employeeProfileId === profileId), quarter);
+    const link = brandOf.get(profileId);
     return link ? cById.get(link.companyId) ?? null : null;
   };
 

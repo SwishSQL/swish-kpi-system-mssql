@@ -38,6 +38,14 @@ export function quarterLabel(q: string): string {
   return m ? `Q${m[2]} ${m[1]}` : q;
 }
 
+/** The quarter n quarters before (negative) or after "2027-Q1". */
+export function shiftQuarter(q: string, by: number): string {
+  const m = /^(\d{4})-Q([1-4])$/.exec(q);
+  if (!m) return q;
+  const n = Number(m[1]) * 4 + Number(m[2]) - 1 + by;
+  return `${Math.floor(n / 4)}-Q${(n % 4) + 1}`;
+}
+
 /** First day of a quarter, UTC. */
 export function quarterStart(q: string): Date {
   const m = /^(\d{4})-Q([1-4])$/.exec(q);
@@ -46,15 +54,11 @@ export function quarterStart(q: string): Date {
 }
 
 export interface CompanyLink {
-  companyId: string;
+  companyId: string | null;
   effectiveQuarter: string;
 }
 
-/**
- * The company an employee belongs to in a quarter: the latest assignment that
- * starts on or before it. Null when none has started yet - such an employee is
- * "Company Not Assigned", never defaulted to the group.
- */
+/** The latest link that starts on or before a quarter, or null when none has started yet. */
 export function companyAt<T extends CompanyLink>(links: T[], quarter: string): T | null {
   let best: T | null = null;
   for (const l of links) {
@@ -64,35 +68,49 @@ export function companyAt<T extends CompanyLink>(links: T[], quarter: string): T
 }
 
 /**
- * Records "this employee is in this company from this quarter". A second change
- * for the same quarter replaces that quarter's row (a correction); every other
- * quarter's row is left alone, which is what keeps history intact.
+ * The brand of a department in a quarter (brands are stored as companies).
+ * The latest link that starts on or before the quarter; before a department's
+ * first link, that first link - when a department is first given a brand it
+ * has always been in it, so past quarters get it too. Returns the brand id, or
+ * null for "no brand" (never linked, or unlinked from that quarter on).
  */
-export async function assignCompany(
+export function brandAt(links: CompanyLink[], quarter: string): string | null {
+  const at = companyAt(links, quarter);
+  if (at) return at.companyId;
+  let first: CompanyLink | null = null;
+  for (const l of links) if (!first || l.effectiveQuarter < first.effectiveQuarter) first = l;
+  return first?.companyId ?? null;
+}
+
+/**
+ * Records "this department is in this brand (null = no brand) from this
+ * quarter". A second change for the same quarter replaces that quarter's row (a
+ * correction); every other quarter's row is left alone, which keeps history.
+ */
+export async function setDepartmentBrand(
   tx: Prisma.TransactionClient,
-  args: { employeeProfileId: string; companyId: string; effectiveQuarter: string; userId: string | null; note?: string }
+  args: { departmentId: string; companyId: string | null; effectiveQuarter: string; userId: string | null; note?: string }
 ) {
-  const existing = await tx.employeeCompany.findUnique({
-    where: { employeeProfileId_effectiveQuarter: { employeeProfileId: args.employeeProfileId, effectiveQuarter: args.effectiveQuarter } },
-  });
+  const all = await tx.departmentCompany.findMany({ where: { departmentId: args.departmentId } });
+  const previousCompanyId = brandAt(all, args.effectiveQuarter);
+  const existing = all.find((l) => l.effectiveQuarter === args.effectiveQuarter);
   if (existing) {
-    if (existing.companyId === args.companyId) return { changed: false, previousCompanyId: existing.companyId };
-    await tx.employeeCompany.update({
+    if (existing.companyId === args.companyId) return { changed: false, previousCompanyId };
+    await tx.departmentCompany.update({
       where: { id: existing.id },
       data: { companyId: args.companyId, changedByUserId: args.userId, note: args.note ?? '' },
     });
-    return { changed: true, previousCompanyId: existing.companyId };
+    return { changed: true, previousCompanyId };
   }
-  const all = await tx.employeeCompany.findMany({ where: { employeeProfileId: args.employeeProfileId } });
-  const prev = companyAt(all, args.effectiveQuarter);
-  await tx.employeeCompany.create({
+  if (previousCompanyId === args.companyId) return { changed: false, previousCompanyId };
+  await tx.departmentCompany.create({
     data: {
-      employeeProfileId: args.employeeProfileId,
+      departmentId: args.departmentId,
       companyId: args.companyId,
       effectiveQuarter: args.effectiveQuarter,
       changedByUserId: args.userId,
       note: args.note ?? '',
     },
   });
-  return { changed: !prev || prev.companyId !== args.companyId, previousCompanyId: prev?.companyId ?? null };
+  return { changed: true, previousCompanyId };
 }

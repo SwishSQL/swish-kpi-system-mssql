@@ -8,12 +8,12 @@ import { currentCompanyMap } from '@/lib/companyQueries';
 
 export const dynamic = 'force-dynamic';
 
-/** One company with the employees linked to it in a quarter (default: now). */
+/** One brand with its employees in a quarter (default: now): everyone in a department of the brand. */
 export const GET = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
   requirePerm(ctx, 'companies.view');
   const company = await db.company.findUnique({ where: { id: params.id } });
-  if (!company) throw new ApiError(404, 'Company not found.');
+  if (!company) throw new ApiError(404, 'Brand not found.');
   const qParam = req.nextUrl.searchParams.get('quarter') || '';
   const quarter = isQuarterKey(qParam) ? qParam : quarterKey(new Date());
 
@@ -46,25 +46,25 @@ const patchSchema = z.object({
   effectiveDate: z.string().optional(),
 });
 
-/** Companies are never deleted - only edited or switched off. */
+/** Brands are never deleted - only edited or switched off. */
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
   requirePerm(ctx, 'companies.manage');
   const body = patchSchema.parse(await req.json());
   const company = await db.company.findUnique({ where: { id: params.id } });
-  if (!company) throw new ApiError(404, 'Company not found.');
+  if (!company) throw new ApiError(404, 'Brand not found.');
 
   const type = body.companyType ?? company.companyType;
   let parentCompanyId = body.parentCompanyId === undefined ? company.parentCompanyId : body.parentCompanyId;
   if (type === 'PARENT') parentCompanyId = null;
   if (parentCompanyId) {
-    if (parentCompanyId === company.id) throw new ApiError(400, 'A company cannot be its own parent.');
+    if (parentCompanyId === company.id) throw new ApiError(400, 'A brand cannot be its own group.');
     const parent = await db.company.findUnique({ where: { id: parentCompanyId } });
-    if (!parent) throw new ApiError(400, 'Parent company not found.');
+    if (!parent) throw new ApiError(400, 'Group not found.');
   }
   if (body.name) {
     const dup = await db.company.findFirst({ where: { name: body.name.trim(), NOT: { id: company.id } } });
-    if (dup) throw new ApiError(409, 'Another company already has this name.');
+    if (dup) throw new ApiError(409, 'Another brand already has this name.');
   }
   let effectiveDate: Date | undefined;
   if (body.effectiveDate) {
@@ -84,7 +84,7 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   });
   await logAudit(db, {
     userId: ctx.user.id,
-    action: body.isActive === false ? 'COMPANY_DEACTIVATED' : body.isActive === true ? 'COMPANY_ACTIVATED' : 'COMPANY_UPDATED',
+    action: body.isActive === false ? 'BRAND_DEACTIVATED' : body.isActive === true ? 'BRAND_ACTIVATED' : 'BRAND_UPDATED',
     entityType: 'Company',
     entityId: company.id,
     oldValues: { name: company.name, companyType: company.companyType, parentCompanyId: company.parentCompanyId, isActive: company.isActive },

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
+import { isQuarterKey, quarterKey, setDepartmentBrand } from '@/lib/companies';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,12 +12,29 @@ const patchSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   departmentManagerEmployeeId: z.string().max(50).nullable().optional(),
   isActive: z.boolean().optional(),
+  // Brand (company id; null = no brand) from brandEffectiveQuarter, default the
+  // current quarter. Earlier quarters keep the brand they had. Needs companies.manage.
+  companyId: z.string().nullable().optional(),
+  brandEffectiveQuarter: z.string().optional(),
 });
 
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
-  requirePerm(ctx, 'departments.manage');
   const body = patchSchema.parse(await req.json());
+  const brandOnly =
+    body.companyId !== undefined && Object.keys(body).every((k) => k === 'companyId' || k === 'brandEffectiveQuarter');
+  // Brand managers may move a department between brands without being able to
+  // edit the department itself.
+  if (!brandOnly) requirePerm(ctx, 'departments.manage');
+  const brandQuarter = (body.brandEffectiveQuarter || quarterKey(new Date())).toUpperCase();
+  if (body.companyId !== undefined) {
+    requirePerm(ctx, 'companies.manage');
+    if (!isQuarterKey(brandQuarter)) throw new ApiError(400, 'Effective quarter must look like 2027-Q1.');
+    if (body.companyId) {
+      const brand = await db.company.findFirst({ where: { id: body.companyId, isActive: true } });
+      if (!brand) throw new ApiError(400, 'Pick an active brand.');
+    }
+  }
 
   const dept = await db.department.findUnique({ where: { id: params.id } });
   if (!dept) throw new ApiError(404, 'Department not found.');
@@ -52,6 +70,22 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         isActive: body.isActive,
       },
     });
+    if (body.companyId !== undefined) {
+      const r = await setDepartmentBrand(tx, { departmentId: dept.id, companyId: body.companyId, effectiveQuarter: brandQuarter, userId: ctx.user.id });
+      if (r.changed) {
+        await logAudit(tx, {
+          userId: ctx.user.id,
+          action: 'DEPARTMENT_BRAND_CHANGED',
+          entityType: 'Department',
+          entityId: dept.id,
+          oldValues: { companyId: r.previousCompanyId },
+          newValues: { companyId: body.companyId, effectiveQuarter: brandQuarter, department: dept.name },
+          ipAddress: ctx.ip,
+          userAgent: ctx.ua,
+        });
+      }
+      if (brandOnly) return;
+    }
     await logAudit(tx, {
       userId: ctx.user.id,
       action: 'DEPARTMENT_UPDATED',

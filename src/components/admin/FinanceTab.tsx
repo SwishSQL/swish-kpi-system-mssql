@@ -143,7 +143,7 @@ export default function FinanceTab() {
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              ['Companies', companies.length],
+              ['Brands', companies.length],
               ['Published', count('PUBLISHED')],
               ['Awaiting approval', count('SUBMITTED')],
               ['Other / pending', companies.length - count('PUBLISHED') - count('SUBMITTED')],
@@ -156,16 +156,16 @@ export default function FinanceTab() {
           </div>
 
           <div className="text-xs text-slate-500 bg-blue-50 border border-blue-100 rounded-md px-3 py-2">
-            Enter each company&apos;s monthly Sales and EBITDA target and actual. Targets can be saved before the actuals arrive.
-            Only <b>published</b> months count towards a scorecard, and a company group is entered as its own reporting scope
-            (it is not the sum of its subsidiaries).
+            Enter each brand&apos;s monthly Sales and EBITDA target and actual. Targets can be saved before the actuals arrive.
+            Only <b>published</b> months count towards a scorecard, and the group is entered as its own reporting scope
+            (it is not the sum of its brands).
           </div>
 
           <div className="card table-scroll">
             <table className="w-full min-w-[900px]">
               <thead className="bg-slate-50">
                 <tr>
-                  {['Company', 'Sales target', 'Sales actual', 'Sales %', 'EBITDA target', 'EBITDA actual', 'EBITDA %', 'Status', ''].map((h) => (
+                  {['Brand', 'Sales target', 'Sales actual', 'Sales %', 'EBITDA target', 'EBITDA actual', 'EBITDA %', 'Status', ''].map((h) => (
                     <th key={h} className="table-th">{h}</th>
                   ))}
                 </tr>
@@ -191,7 +191,7 @@ export default function FinanceTab() {
                     </tr>
                   );
                 })}
-                {companies.length === 0 && <tr><td colSpan={9} className="table-td text-center text-slate-400">No active companies yet - add them on the Companies page.</td></tr>}
+                {companies.length === 0 && <tr><td colSpan={9} className="table-td text-center text-slate-400">No active brands yet - add them on the Brands page.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -200,7 +200,7 @@ export default function FinanceTab() {
             <h3 className="font-semibold text-slate-700 mb-2 text-sm">Quarter-to-date coverage · {data.quarter}</h3>
             <div className="card table-scroll">
               <table className="w-full min-w-[600px]">
-                <thead className="bg-slate-50"><tr>{['Company', 'Months published', 'Sales achievement', 'EBITDA achievement', 'Status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
+                <thead className="bg-slate-50"><tr>{['Brand', 'Months published', 'Sales achievement', 'EBITDA achievement', 'Status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
                 <tbody>
                   {companies.map((c) => (
                     <tr key={c.companyId} className="border-t border-slate-100">

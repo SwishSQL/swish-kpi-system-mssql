@@ -5,7 +5,7 @@ import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { hashPassword, normalizeEmail, isValidEmail } from '@/lib/passwords';
 import { manageableRoles, SystemRole } from '@/lib/permissions';
 import { logAudit } from '@/lib/audit';
-import { assignCompany, isQuarterKey, quarterKey } from '@/lib/companies';
+import { quarterKey } from '@/lib/companies';
 import { currentCompanyMap } from '@/lib/companyQueries';
 
 export const dynamic = 'force-dynamic';
@@ -34,11 +34,11 @@ export const GET = wrap(async (req: NextRequest) => {
   const companyOf = (profileId: string | null | undefined) => {
     const link = profileId ? currentCompany.get(profileId) : undefined;
     const c = link ? companyById.get(link.companyId) : undefined;
+    // The brand of the employee's department - read-only here.
     return {
       companyId: c?.id ?? null,
       companyCode: c?.code ?? null,
       companyName: c?.name ?? null,
-      companyEffectiveQuarter: link?.effectiveQuarter ?? null,
     };
   };
 
@@ -104,9 +104,6 @@ const createSchema = z.object({
   position: z.string().max(200).optional().nullable(),
   directManagerEmployeeId: z.string().max(50).optional().nullable(),
   temporaryPassword: z.string().max(200).optional().nullable(),
-  // Required while any active company exists (see the check below).
-  companyId: z.string().optional().nullable(),
-  companyEffectiveQuarter: z.string().optional().nullable(),
 });
 
 export const POST = wrap(async (req: NextRequest) => {
@@ -121,21 +118,6 @@ export const POST = wrap(async (req: NextRequest) => {
   const email = normalizeEmail(body.email);
   if (!isValidEmail(email)) throw new ApiError(400, 'Invalid email format.');
   const employeeId = body.employeeId.trim();
-
-  // Every new employee belongs to a company. It is only enforced once at least
-  // one company is registered, so the system keeps working before the list of
-  // companies has been set up.
-  let company: { id: string; name: string; code: string } | null = null;
-  const activeCompanies = await db.company.count({ where: { isActive: true } });
-  if (body.companyId) {
-    company = await db.company.findFirst({ where: { id: body.companyId, isActive: true }, select: { id: true, name: true, code: true } });
-    if (!company) throw new ApiError(400, 'Pick an active company.');
-    if (!body.companyEffectiveQuarter || !isQuarterKey(body.companyEffectiveQuarter)) {
-      throw new ApiError(400, 'Company effective quarter is required, like 2027-Q1.');
-    }
-  } else if (activeCompanies > 0) {
-    throw new ApiError(400, 'Company is required.');
-  }
 
   const [emailExists, empIdExists] = await Promise.all([
     db.user.findUnique({ where: { email } }),
@@ -183,23 +165,12 @@ export const POST = wrap(async (req: NextRequest) => {
         },
       });
     }
-    if (company) {
-      const profile = await tx.employeeProfile.findUnique({ where: { employeeId } });
-      if (profile) {
-        await assignCompany(tx, {
-          employeeProfileId: profile.id,
-          companyId: company.id,
-          effectiveQuarter: body.companyEffectiveQuarter as string,
-          userId: ctx.user.id,
-        });
-      }
-    }
     await logAudit(tx, {
       userId: ctx.user.id,
       action: 'USER_CREATED',
       entityType: 'User',
       entityId: created.id,
-      newValues: { employeeId, email, systemRole: body.systemRole, company: company?.code ?? null, companyEffectiveQuarter: company ? body.companyEffectiveQuarter : null },
+      newValues: { employeeId, email, systemRole: body.systemRole },
       ipAddress: ctx.ip,
       userAgent: ctx.ua,
     });

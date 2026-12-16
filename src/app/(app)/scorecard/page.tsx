@@ -43,7 +43,7 @@ export default function ScorecardPage() {
 
   const s = data?.selected;
   const fin = s?.finance;
-  const finStatus = !s?.company ? 'Company Not Assigned' : !fin || fin.state === 'NONE' ? 'Not published' : fin.state === 'PROVISIONAL' ? 'Provisional' : fin.salesPct != null && fin.salesPct >= 100 ? 'Target achieved' : 'Below target';
+  const finStatus = !s?.company ? 'No brand' : !fin || fin.state === 'NONE' ? 'Not published' : fin.state === 'PROVISIONAL' ? 'Provisional' : fin.salesPct != null && fin.salesPct >= 100 ? 'Target achieved' : 'Below target';
   const tone = (v: number | null | undefined, st: string): 'good' | 'warn' | 'none' =>
     v == null ? 'none' : st === 'Provisional' ? 'warn' : v >= 100 ? 'good' : 'warn';
   const ebitdaStatus = !s?.company ? finStatus : !fin || fin.state === 'NONE' ? 'Not published' : fin.state === 'PROVISIONAL' ? 'Provisional' : fin.ebitdaPct != null && fin.ebitdaPct >= 100 ? 'Target achieved' : 'Below target';
@@ -63,8 +63,8 @@ export default function ScorecardPage() {
 
   function download() {
     if (!s) return;
-    const head = ['Quarter', 'Employee ID', 'Employee', 'Company', 'Department', 'Sales achievement %', 'EBITDA achievement %', 'Financial status', 'Published financial months', 'KPI achievement %', 'KPI status'];
-    const row = [data.quarterKey, s.employeeId, s.name, s.company?.name ?? 'Company Not Assigned', s.department ?? '', fin?.salesPct ?? '', fin?.ebitdaPct ?? '', fin?.state ?? 'NONE', fin?.publishedMonths ?? 0, s.kpi.score ?? '', s.kpi.status];
+    const head = ['Quarter', 'Employee ID', 'Employee', 'Brand', 'Department', 'Sales achievement %', 'EBITDA achievement %', 'Financial status', 'Published financial months', 'KPI achievement %', 'KPI status'];
+    const row = [data.quarterKey, s.employeeId, s.name, s.company?.name ?? 'No brand', s.department ?? '', fin?.salesPct ?? '', fin?.ebitdaPct ?? '', fin?.state ?? 'NONE', fin?.publishedMonths ?? 0, s.kpi.score ?? '', s.kpi.status];
     const csv = '\uFEFF' + [head, row].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -85,7 +85,7 @@ export default function ScorecardPage() {
         {data?.canPickEmployee && (
           <div className="min-w-[220px] flex-1 sm:flex-none"><label className="label">View employee</label>
             <select className="input w-full" value={s?.employeeId ?? ''} onChange={(e) => setEmpId(e.target.value)}>
-              {data.employees.map((e: any) => <option key={e.employeeId} value={e.employeeId}>{e.name} · {e.company?.name ?? 'No company'} · {e.department ?? '—'}</option>)}
+              {data.employees.map((e: any) => <option key={e.employeeId} value={e.employeeId}>{e.name} · {e.company?.name ?? 'No brand'} · {e.department ?? '—'}</option>)}
             </select></div>
         )}
         <div className="flex-1" />
@@ -106,21 +106,21 @@ export default function ScorecardPage() {
               <div className="text-[11px] uppercase tracking-wide opacity-70">Quarterly employee scorecard</div>
               <h1 className="text-xl font-bold">{s.name}</h1>
               <div className="text-sm opacity-80">{s.department ?? ''} · {s.employeeId}{s.position ? ` · ${s.position}` : ''}</div>
-              <div className="text-sm mt-1 font-semibold">Financial scope: {s.company?.name ?? 'Company Not Assigned'}</div>
+              <div className="text-sm mt-1 font-semibold">Financial scope: {s.company?.name ?? 'No brand (department not linked)'}</div>
             </div>
             <div className="text-right"><div className="text-[11px] uppercase opacity-70">Selected quarter</div><div className="text-2xl font-bold">Q{quarter} {year}</div></div>
           </div>
 
           <div className="flex items-baseline gap-2"><h2 className="font-semibold text-slate-700">Performance measures</h2><span className="text-xs text-slate-400">Achievement percentages only</span></div>
           <div className="grid gap-3 md:grid-cols-3">
-            <Card title="Sales Target" sub={`${s.company?.name ?? 'No company'} sales achievement`} value={fin?.salesPct ?? null} color="#008c70" status={finStatus} tone={tone(fin?.salesPct, finStatus)} />
-            <Card title="EBITDA Target" sub={`${s.company?.name ?? 'No company'} EBITDA achievement`} value={fin?.ebitdaPct ?? null} color="#386bd1" status={ebitdaStatus} tone={tone(fin?.ebitdaPct, ebitdaStatus)} />
+            <Card title="Sales Target" sub={`${s.company?.name ?? 'No brand'} sales achievement`} value={fin?.salesPct ?? null} color="#008c70" status={finStatus} tone={tone(fin?.salesPct, finStatus)} />
+            <Card title="EBITDA Target" sub={`${s.company?.name ?? 'No brand'} EBITDA achievement`} value={fin?.ebitdaPct ?? null} color="#386bd1" status={ebitdaStatus} tone={tone(fin?.ebitdaPct, ebitdaStatus)} />
             <Card title="KPI Target" sub="Individual quarterly KPI achievement" value={s.kpi.score} color="#8755bb" status={kpiStatus} tone={tone(s.kpi.score, kpiStatus)} />
           </div>
 
           <div className="text-xs bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-600">
             <b>Confidential financial data.</b> Sales and EBITDA target and actual amounts are never shown on a scorecard. Financial achievement follows the
-            employee&apos;s company for the selected quarter; the KPI score stays individual. There is no fallback to group results when a subsidiary has no data.
+            brand of the employee&apos;s department for the selected quarter; the KPI score stays individual. There is no fallback to group results when a brand has no data.
           </div>
           {s.kpi.status === 'PROVISIONAL' && (
             <div className="text-xs bg-amber-50 border border-amber-200 rounded-md px-3 py-2 text-amber-800">
@@ -181,16 +181,16 @@ export default function ScorecardPage() {
           <div className="p-4 flex flex-wrap items-center gap-2">
             <div className="flex-1"><h2 className="font-semibold text-slate-800">Employee scorecards</h2><div className="text-xs text-slate-500">Select an employee to open their quarterly scorecard.</div></div>
             <select className="input" value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
-              <option value="">All companies</option><option value="none">Company Not Assigned</option>
+              <option value="">All brands</option><option value="none">No brand</option>
               {companyOptions.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
             </select>
           </div>
           <div className="table-scroll"><table className="w-full min-w-[700px]">
-            <thead className="bg-slate-50"><tr>{['Employee', 'Company', 'Department', 'Sales', 'EBITDA', 'KPI', 'KPI status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
+            <thead className="bg-slate-50"><tr>{['Employee', 'Brand', 'Department', 'Sales', 'EBITDA', 'KPI', 'KPI status'].map((h) => <th key={h} className="table-th">{h}</th>)}</tr></thead>
             <tbody>{rows.map((e: any) => (
               <tr key={e.employeeId} className="border-t border-slate-100">
                 <td className="table-td"><button className="text-teal-700 hover:underline text-left" onClick={() => { setEmpId(e.employeeId); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>{e.name}</button><div className="text-[10px] font-mono text-slate-400">{e.employeeId}</div></td>
-                <td className="table-td text-xs">{e.company?.name ?? <span className="badge bg-amber-100 text-amber-700">Company Not Assigned</span>}</td>
+                <td className="table-td text-xs">{e.company?.name ?? <span className="badge bg-amber-100 text-amber-700">No brand</span>}</td>
                 <td className="table-td text-xs">{e.department ?? '—'}</td>
                 <td className="table-td">{pf(e.salesPct)}</td><td className="table-td">{pf(e.ebitdaPct)}</td><td className="table-td">{pf(e.kpiScore)}</td>
                 <td className="table-td text-xs">{e.kpiStatus === 'NO_APPROVED_SCORE' ? 'No approved score' : e.kpiStatus === 'PROVISIONAL' ? 'Provisional' : 'Complete'}</td>
