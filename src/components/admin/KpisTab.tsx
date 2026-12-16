@@ -7,7 +7,6 @@ import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import BulkUpload from '@/components/admin/BulkUpload';
 import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
-import SubmissionsBoard from '@/components/SubmissionsBoard';
 
 const PILLAR_STYLE: Record<string, string> = {
   GROW_PROFITABILITY: 'bg-emerald-100 text-emerald-700',
@@ -48,7 +47,6 @@ export default function KpisTab() {
   const [listAll, setListAll] = useState(false);
   // Inside a department: its KPIs, or the same results entry as the
   // Submissions screen for that department's people.
-  const [deptView, setDeptView] = useState<'kpis' | 'results'>('kpis');
   const [canManage, setCanManage] = useState(false);
   // A department head: may propose a KPI for their own department, but has
   // none of the org-wide library rights canManage carries.
@@ -167,15 +165,13 @@ export default function KpisTab() {
   // Cards first, as on the Submissions screen - unless the person is already
   // searching or filtering, which means they want the KPIs themselves.
   const showOverview = !listAll && !deptFilter && !q && activeFilters === 0;
-  const openDepartment = (id: string, view: 'kpis' | 'results' = 'kpis') => {
+  const openDepartment = (id: string) => {
     setListAll(false);
     setDeptFilter(id);
-    setDeptView(view);
     setPicked(new Set());
   };
   const backToDepartments = () => {
     setListAll(false);
-    setDeptView('kpis');
     setDeptFilter('');
     setFreqFilter('');
     setVarFilter('');
@@ -187,8 +183,7 @@ export default function KpisTab() {
   const deptLabel = deptFilter === '_other' ? 'Other - no department' : deptName.get(deptFilter) ?? '';
   const isRealDept = !!deptFilter && deptFilter !== '_other';
   const submissionsHref = (params: Record<string, string>) => `/?${new URLSearchParams({ month, ...params })}`;
-  const showResults = !showOverview && isRealDept && deptView === 'results';
-  const showKpiList = !showOverview && !showResults;
+  const showKpiList = !showOverview;
 
   async function confirmDelete() {
     if (!deleting) return;
@@ -448,7 +443,6 @@ export default function KpisTab() {
           month={month}
           setMonth={setMonth}
           onOpen={(id: string) => openDepartment(id)}
-          onEnterResults={(id: string) => openDepartment(id, 'results')}
           onShowAll={() => setListAll(true)}
         />
       )}
@@ -472,32 +466,6 @@ export default function KpisTab() {
           </label>
         </div>
       )}
-
-      {!showOverview && isRealDept && (
-        <div className="dept-tabs">
-          <div className="flex gap-1">
-            {(
-              [
-                ['kpis', `KPIs (${rows.length})`],
-                ['results', `Enter results · ${month}`],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => setDeptView(v)}
-                className={`px-3 py-1.5 text-[13px] font-semibold border-b-2 -mb-px ${
-                  deptView === v ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {showResults && <SubmissionsBoard key={deptFilter} embedded={{ departmentId: deptFilter }} />}
 
       {form && (
         <div
@@ -1004,7 +972,6 @@ function LibraryOverview({
   month,
   setMonth,
   onOpen,
-  onEnterResults,
   onShowAll,
 }: {
   rows: any[];
@@ -1012,7 +979,6 @@ function LibraryOverview({
   month: string;
   setMonth: (m: string) => void;
   onOpen: (id: string) => void;
-  onEnterResults: (id: string) => void;
   onShowAll: () => void;
 }) {
   const cards = useMemo(() => {
@@ -1048,7 +1014,7 @@ function LibraryOverview({
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {cards.map((c) => (
-          <LibraryDeptCard key={c.id} card={c} month={month} onOpen={() => onOpen(c.id)} onEnterResults={() => onEnterResults(c.id)} />
+          <LibraryDeptCard key={c.id} card={c} month={month} onOpen={() => onOpen(c.id)} />
         ))}
       </div>
     </div>
@@ -1059,12 +1025,10 @@ function LibraryDeptCard({
   card,
   month,
   onOpen,
-  onEnterResults,
 }: {
   card: { id: string; name: string; list: any[] };
   month: string;
   onOpen: () => void;
-  onEnterResults: () => void;
 }) {
   const active = card.list.filter((k) => k.isActive);
   const inactive = card.list.length - active.length;
@@ -1075,8 +1039,6 @@ function LibraryDeptCard({
   const pct = (n: number) => (active.length === 0 ? 0 : (n / active.length) * 100);
   const unclassified = pillar(null);
   return (
-    // A div acting as the button: the card holds its own link, and a link may
-    // not sit inside a button.
     <div
       role="button"
       tabIndex={0}
@@ -1133,20 +1095,6 @@ function LibraryDeptCard({
         ))}
       </div>
 
-      {card.id !== '_other' && people > 0 && (
-        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2">
-          <button
-            type="button"
-            className="btn-secondary !py-1 !px-2.5 text-xs"
-            onClick={(e) => {
-              e.stopPropagation();
-              onEnterResults();
-            }}
-          >
-            Enter results for {month} →
-          </button>
-        </div>
-      )}
     </div>
   );
 }

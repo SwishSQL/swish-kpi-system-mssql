@@ -72,16 +72,11 @@ function previewScore(row: any, actualStr: string): { score: number; perf: strin
 }
 
 /**
- * The monthly results screen: department cards, then each person's KPI rows to
- * fill in, submit and approve. The Submissions page shows it on its own; the
- * KPI Library shows it `embedded` inside one department, where the department
- * and the search come from the Library instead of the top bar and the URL.
+ * The monthly results screen of the Submissions page: department cards, then
+ * each person's KPI rows to fill in, submit and approve.
  */
-export default function SubmissionsBoard({ embedded }: { embedded?: { departmentId: string; search?: string } } = {}) {
-  const { month, setMonth, departmentId, q: topbarQ, setQ, refreshKey, refresh, pendingPrevMonth } = useApp();
-  const isEmbedded = !!embedded;
-  const embeddedDept = embedded?.departmentId ?? null;
-  const q = embedded ? (embedded.search ?? '') : topbarQ;
+export default function SubmissionsBoard() {
+  const { month, setMonth, departmentId, q, setQ, refreshKey, refresh, pendingPrevMonth } = useApp();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
@@ -90,7 +85,7 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   // Which department tab is open. '' is every department at once.
-  const [deptTab, setDeptTab] = useState(embedded?.departmentId ?? '');
+  const [deptTab, setDeptTab] = useState('');
   // The tabs come back with the data, so they are remembered while a narrower
   // request is in flight - otherwise the strip would empty out on every click.
   const [tabs, setTabs] = useState<any[]>([]);
@@ -112,8 +107,6 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
   // Read straight from the URL rather than useSearchParams, which would force a
   // Suspense boundary around this client page purely for two optional params.
   useEffect(() => {
-    // Inside the KPI Library the URL belongs to the Library, not to this board.
-    if (isEmbedded) return;
     const read = () => {
       const p = new URLSearchParams(window.location.search);
       const m = p.get('month');
@@ -131,7 +124,7 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
     read();
     window.addEventListener('popstate', read);
     return () => window.removeEventListener('popstate', read);
-  }, [setMonth, setQ, isEmbedded]);
+  }, [setMonth, setQ]);
 
   const toggleEmployee = useCallback((id: string) => {
     setOpenIds((prev) => {
@@ -192,14 +185,10 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
   // once; after that the picker drives the tab as before.
   const linkDeptUsed = useRef(false);
   useEffect(() => {
-    if (embeddedDept !== null) {
-      setDeptTab(embeddedDept);
-      return;
-    }
     const fromLink = linkDeptUsed.current ? null : new URLSearchParams(window.location.search).get('department');
     linkDeptUsed.current = true;
     setDeptTab(departmentId || fromLink || '');
-  }, [departmentId, embeddedDept]);
+  }, [departmentId]);
 
   // A filter change must not leave the reader stranded on a page that no
   // longer exists.
@@ -242,7 +231,7 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
   // and opens the one they want; a search, a status filter, a notification link
   // or "Show everyone" goes straight to the people instead.
   const showOverview =
-    !isEmbedded && tabs.length > 1 && deptTab === '' && !listAll && !q && !statusFilter && !perfFilter && !focusId;
+    tabs.length > 1 && deptTab === '' && !listAll && !q && !statusFilter && !perfFilter && !focusId;
 
   return (
     <div>
@@ -345,7 +334,7 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
         />
       )}
 
-      {tabs.length > 1 && !showOverview && !isEmbedded && (
+      {tabs.length > 1 && !showOverview && (
         <div className="mb-2">
           <button
             className="text-[12px] text-brand-600 hover:underline"
@@ -367,7 +356,7 @@ export default function SubmissionsBoard({ embedded }: { embedded?: { department
         </div>
       )}
       {/* Inside one department only its people show; the other departments are one click away on the cards. */}
-      {tabs.length > 1 && !showOverview && !isEmbedded && deptTab === '' && (
+      {tabs.length > 1 && !showOverview && deptTab === '' && (
         <div className="dept-tabs mb-3">
           <div className="flex gap-1 overflow-x-auto pb-px -mb-px">
             <DeptTab
