@@ -4,7 +4,7 @@ import { wrap, getCtx, ApiError } from '@/lib/api';
 import { getVisibleScope } from '@/lib/access';
 import { getDueAssignments, configForMonth } from '@/lib/submissions';
 import { monthsOfQuarter, quarterResult } from '@/lib/finance';
-import { companyAt } from '@/lib/companies';
+import { currentCompanyMap } from '@/lib/companyQueries';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +36,7 @@ export const GET = wrap(async (req: NextRequest) => {
   const dueByMonth = await Promise.all(months.map((m) => getDueAssignments(m, ids)));
   const profileIds = [...new Set(dueByMonth.flat().map((a) => a.employeeProfileId))];
 
-  const [profiles, subs, approvals, links, companies, fin] = await Promise.all([
+  const [profiles, subs, approvals, brandOf, companies, fin] = await Promise.all([
     db.employeeProfile.findMany({ where: { id: { in: profileIds } }, include: { department: true } }),
     db.kpiSubmission.findMany({
       where: { submissionMonth: { in: months }, employeeProfileId: { in: profileIds }, submissionStatus: { not: 'DRAFT' } },
@@ -46,7 +46,7 @@ export const GET = wrap(async (req: NextRequest) => {
       where: { submissionMonth: { in: months }, employeeProfileId: { in: profileIds }, stage: 'APPROVED' },
       select: { employeeProfileId: true, submissionMonth: true },
     }),
-    db.employeeCompany.findMany({ where: { employeeProfileId: { in: profileIds } } }),
+    currentCompanyMap(quarter, profileIds),
     db.company.findMany(),
     db.companyFinance.findMany({ where: { month: { in: months }, status: 'PUBLISHED' } }),
   ]);
@@ -54,8 +54,6 @@ export const GET = wrap(async (req: NextRequest) => {
   const cById = new Map(companies.map((c) => [c.id, c]));
   const subByKey = new Map(subs.map((s) => [`${s.submissionMonth}|${s.kpiAssignmentId}`, s]));
   const approved = new Set(approvals.map((a) => `${a.employeeProfileId}|${a.submissionMonth}`));
-  const linksBy = new Map<string, typeof links>();
-  for (const l of links) linksBy.set(l.employeeProfileId, [...(linksBy.get(l.employeeProfileId) ?? []), l]);
 
   const rows: any[] = [];
   months.forEach((m, i) => {
@@ -65,7 +63,7 @@ export const GET = wrap(async (req: NextRequest) => {
       if (!s) continue;
       const p = pById.get(a.employeeProfileId);
       if (!p) continue;
-      const link = companyAt(linksBy.get(p.id) ?? [], quarter);
+      const link = brandOf.get(p.id);
       const c = link ? cById.get(link.companyId) : null;
       rows.push({
         employeeId: p.employeeId, name: p.fullName,

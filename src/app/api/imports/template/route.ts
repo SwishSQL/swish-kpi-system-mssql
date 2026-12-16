@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { pillarLabel, quarterKey } from '@/lib/companies';
-import { currentCompanyMap } from '@/lib/companyQueries';
+import { departmentBrandMap } from '@/lib/companyQueries';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,8 +20,6 @@ const TEMPLATES = {
     'Direct Manager',
     'Date of Hiring',
     'Active',
-    'Company Code',
-    'Company Effective Quarter',
   ],
   kpi_library: [
     'KPI Code',
@@ -57,7 +55,8 @@ const TEMPLATES = {
     'Project Reference',
   ],
   // Update-only sheets for the new fields (see /api/imports/bulk-update).
-  employee_company: ['Employee ID', 'Company Code', 'Effective Quarter'],
+  // Effective Quarter may be left empty: it then means the current quarter.
+  department_brand: ['Department', 'Brand Code', 'Effective Quarter'],
   kpi_pillars: ['KPI Code', 'Strategic Pillar'],
 } as const;
 
@@ -80,7 +79,7 @@ export const GET = wrap(async (req: NextRequest) => {
     employees: 'users.create',
     kpi_library: 'kpi_library.manage',
     assignments: 'kpi_assignments.manage',
-    employee_company: 'companies.manage',
+    department_brand: 'companies.manage',
     kpi_pillars: 'kpi_library.manage',
   };
   requirePerm(ctx, OWNING_PERMISSION[type], 'imports.run');
@@ -120,10 +119,14 @@ export const GET = wrap(async (req: NextRequest) => {
       ]);
     }
   }
+  if (withData && type === 'department_brand') {
+    const brandOf = await departmentBrandMap(quarterKey(new Date()));
+    const codes = new Map((await db.company.findMany()).map((c) => [c.id, c.code]));
+    for (const d of await db.department.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } })) {
+      rows.push([d.name, codes.get(brandOf.get(d.id) ?? '') ?? '', '']);
+    }
+  }
   if (withData && type === 'employees') {
-    const cmap = await currentCompanyMap(quarterKey(new Date()));
-    const cos = new Map((await db.company.findMany()).map((c) => [c.id, c.code]));
-    const companyByProfile = new Map([...cmap].map(([pid, v]) => [pid, { code: cos.get(v.companyId) ?? '', quarter: v.effectiveQuarter }]));
     const profiles = await db.employeeProfile.findMany({
       where: { isActive: true },
       include: { department: true, user: { select: { email: true } } },
@@ -135,7 +138,6 @@ export const GET = wrap(async (req: NextRequest) => {
         p.position ?? '', p.directManagerEmployeeId ?? '',
         p.dateOfHiring ? p.dateOfHiring.toISOString().slice(0, 10) : '',
         p.isActive ? 'Yes' : 'No',
-        ...(() => { const c = companyByProfile.get(p.id); return c ? [c.code, c.quarter] : ['', '']; })(),
       ]);
     }
   }

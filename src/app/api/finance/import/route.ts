@@ -40,8 +40,9 @@ export const POST = wrap(async (req: NextRequest) => {
   if (!(file instanceof File)) throw new ApiError(400, 'Choose a file first.');
   let sheets;
   try { sheets = readWorkbook(Buffer.from(await file.arrayBuffer())); } catch { throw new ApiError(400, 'Could not read that file.'); }
-  const sheet = sheets.find((s) => s.rows.length > 0 && s.headers.some((h) => norm(h) === 'companycode'));
-  if (!sheet) throw new ApiError(400, 'No sheet with a "Company Code" column was found.');
+  // "Brand Code"; files made before brands still say "Company Code".
+  const sheet = sheets.find((s) => s.rows.length > 0 && s.headers.some((h) => norm(h) === 'brandcode' || norm(h) === 'companycode'));
+  if (!sheet) throw new ApiError(400, 'No sheet with a "Brand Code" column was found.');
 
   const companies = new Map((await db.company.findMany()).map((c) => [c.code.toUpperCase(), c]));
   const errors: { row: number; error: string }[] = [];
@@ -51,7 +52,7 @@ export const POST = wrap(async (req: NextRequest) => {
   for (let i = 0; i < sheet.rows.length; i++) {
     const row = sheet.rows[i];
     const line = i + 2;
-    const code = String(pick(row, 'Company Code') ?? '').trim().toUpperCase();
+    const code = String(pick(row, 'Brand Code') ?? pick(row, 'Company Code') ?? '').trim().toUpperCase();
     if (!code && Object.keys(row).every((k) => { const v = pick(row, k); return v == null || String(v).trim() === ''; })) continue;
     const company = companies.get(code);
     const month = toMonth(pick(row, 'Month'));
@@ -59,7 +60,7 @@ export const POST = wrap(async (req: NextRequest) => {
       salesTarget: toNum(pick(row, 'Sales Target')), salesActual: toNum(pick(row, 'Sales Actual')),
       ebitdaTarget: toNum(pick(row, 'EBITDA Target')), ebitdaActual: toNum(pick(row, 'EBITDA Actual')),
     };
-    if (!company) { errors.push({ row: line, error: `Unknown company code "${code}".` }); continue; }
+    if (!company) { errors.push({ row: line, error: `Unknown brand code "${code}".` }); continue; }
     if (!company.isActive) { errors.push({ row: line, error: `${code} is inactive.` }); continue; }
     if (!MONTH_RE.test(month)) { errors.push({ row: line, error: 'Month must look like 2026-12.' }); continue; }
     if (Object.values(nums).some((v) => v === 'bad')) { errors.push({ row: line, error: 'A figure is not a number.' }); continue; }

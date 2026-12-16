@@ -4,7 +4,7 @@ import { db } from './db';
 import { hashPassword, normalizeEmail, isValidEmail } from './passwords';
 import { normalizeExcelValue, computeScore, performanceStatus, weightedScore, round2 } from './scoring';
 import { validateManagerAssignment } from './hierarchy';
-import { parsePillar, isQuarterKey, assignCompany, companyAt } from './companies';
+import { parsePillar } from './companies';
 import { queueMenaitechSyncForAssignments, queueMenaitechSyncMany } from './menaitech';
 
 export type ImportType = 'departments' | 'employees' | 'kpi_library' | 'assignments' | 'submissions' | 'unknown';
@@ -42,8 +42,6 @@ export const FIELD_DEFS: Record<Exclude<ImportType, 'unknown'>, { field: string;
     { field: 'directManager', label: 'Direct Manager', required: false, synonyms: ['direct manager', 'line manager', 'manager', 'reports to', 'supervisor'] },
     { field: 'dateOfHiring', label: 'Date of Hiring', required: false, synonyms: ['date of hiring', 'hire date', 'hiring date', 'joining date', 'doh'] },
     { field: 'active', label: 'Active', required: false, synonyms: ['active', 'is active', 'status'] },
-    { field: 'company', label: 'Company Code', required: false, synonyms: ['company code', 'company'] },
-    { field: 'companyQuarter', label: 'Company Effective Quarter', required: false, synonyms: ['company effective quarter', 'effective quarter', 'company quarter'] },
   ],
   kpi_library: [
     { field: 'kpiCode', label: 'KPI Code', required: true, synonyms: ['kpi code', 'kpi_code', 'code'] },
@@ -457,9 +455,7 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
     i: number; employeeId: string; fullName: string; email: string | null;
     department: string; position: string; directManager: string;
     dateOfHiring: Date | null; active: boolean; passwordHash: string | null;
-    companyId: string | null; companyQuarter: string;
   }[] = [];
-  const companyByCode = new Map((await db.company.findMany()).map((c) => [c.code.toUpperCase(), c]));
 
   for (let i = 0; i < sheet.rows.length; i++) {
     const row = sheet.rows[i];
@@ -491,18 +487,6 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
       continue;
     }
 
-    // Company + effective quarter travel together; the company is never guessed.
-    const companyCode = asText(row[mapping.company]).toUpperCase();
-    const companyQuarter = asText(row[mapping.companyQuarter]).toUpperCase();
-    let companyId: string | null = null;
-    if (companyCode || companyQuarter) {
-      const c = companyByCode.get(companyCode);
-      if (!companyCode || !c) { errors.push({ row: i + 1, error: `Unknown Company Code "${companyCode}" for ${employeeId}.`, severity: 'error' }); continue; }
-      if (!c.isActive) { errors.push({ row: i + 1, error: `Company ${companyCode} is inactive (${employeeId}).`, severity: 'error' }); continue; }
-      if (!isQuarterKey(companyQuarter)) { errors.push({ row: i + 1, error: `Company Effective Quarter must look like 2026-Q4 (${employeeId}).`, severity: 'error' }); continue; }
-      companyId = c.id;
-    }
-
     prepared.push({
       i,
       employeeId,
@@ -513,8 +497,6 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
       directManager: asText(row[mapping.directManager]),
       dateOfHiring: asDate(row[mapping.dateOfHiring]),
       active: asBool(row[mapping.active], true),
-      companyId,
-      companyQuarter,
       // Initial temporary password = Employee ID (hashed immediately, must change on first login)
       passwordHash: email ? await hashPassword(employeeId) : null,
     });
@@ -631,16 +613,6 @@ export async function importEmployees(sheet: SheetData, mapping: Record<string, 
           select: { id: true, employeeId: true, userId: true },
         });
         profileByEmployeeId.set(p.employeeId, created);
-      }
-      if (p.companyId) {
-        const profId = profileByEmployeeId.get(p.employeeId)!.id;
-        const links = await tx.employeeCompany.findMany({ where: { employeeProfileId: profId } });
-        const current = companyAt(links, p.companyQuarter);
-        // Unchanged assignments are left alone so re-importing a sheet adds no history rows.
-        if (!current || current.companyId !== p.companyId) {
-          await assignCompany(tx, { employeeProfileId: profId, companyId: p.companyId, effectiveQuarter: p.companyQuarter, userId: null, note: 'Import' });
-          summary.companyAssigned = (summary.companyAssigned ?? 0) + 1;
-        }
       }
       nameToId.set(norm(p.fullName), p.employeeId);
       valid++;

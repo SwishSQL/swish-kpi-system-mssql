@@ -117,8 +117,9 @@ model Department {
   createdAt                   DateTime @default(now())
   updatedAt                   DateTime @updatedAt
 
-  employees EmployeeProfile[]
-  kpis      Kpi[]
+  employees  EmployeeProfile[]
+  kpis       Kpi[]
+  brandLinks DepartmentCompany[]
 }
 
 model EmployeeProfile {
@@ -145,7 +146,6 @@ model EmployeeProfile {
   submissions KpiSubmission[]
   approvals   SubmissionApproval[]
   vacations   EmployeeVacation[]
-  companies   EmployeeCompany[]
 
   @@index([departmentId])
   @@index([directManagerEmployeeId])
@@ -508,9 +508,11 @@ model SubmissionReminder {
   @@index([submissionMonth, departmentId, sentAt])
 }
 
-// A company of the group: the parent (SWiSH Group) and its subsidiaries.
-// Never deleted once an employee or a financial record points at it - it is
-// switched to inactive instead.
+// A brand of the group, shown as "Brand" everywhere in the app (the table kept
+// its original name, Company): the parent (SWiSH Group) and its brands.
+// Departments are linked to a brand, and every employee belongs to the brand
+// of their department. Never deleted once a department or a financial record
+// points at it - it is switched to inactive instead.
 model Company {
   id              String   @id @default(cuid())
   code            String   @unique
@@ -525,27 +527,28 @@ model Company {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  employees EmployeeCompany[]
-  finance   CompanyFinance[]
+  departments DepartmentCompany[]
+  finance     CompanyFinance[]
 }
 
-// Which company an employee belongs to, from a given quarter. One row per
-// change, never overwritten: the company for a quarter is the latest row whose
-// effectiveQuarter is not after it, so a transfer leaves earlier quarters
-// pointing at the old company.
-model EmployeeCompany {
-  id                String   @id @default(cuid())
-  employeeProfileId String
-  employee          EmployeeProfile @relation(fields: [employeeProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  companyId         String
-  company           Company  @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+// Which brand a department belongs to, from a given quarter. One row per
+// change, never overwritten: the brand for a quarter is the latest row whose
+// effectiveQuarter is not after it, so moving a department leaves earlier
+// quarters with the old brand. A department's first row also covers the
+// quarters before it. companyId null = "no brand" from that quarter on.
+model DepartmentCompany {
+  id               String     @id @default(cuid())
+  departmentId     String
+  department       Department @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  companyId        String?
+  company          Company?   @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   // "YYYY-Qn", e.g. "2027-Q1" - sorts correctly as text
-  effectiveQuarter  String
-  changedByUserId   String?
-  note              String   @default("")
-  createdAt         DateTime @default(now())
+  effectiveQuarter String
+  changedByUserId  String?
+  note             String     @default("")
+  createdAt        DateTime   @default(now())
 
-  @@unique([employeeProfileId, effectiveQuarter])
+  @@unique([departmentId, effectiveQuarter])
   @@index([companyId])
 }
 

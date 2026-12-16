@@ -12,7 +12,7 @@ export const GET = wrap(async (req: NextRequest) => {
   const m = MONTH_RE.test(month) ? month : '';
   const companies = await db.company.findMany({ where: { isActive: true }, orderBy: { code: 'asc' } });
   const rows = [
-    ['Company Code', 'Month', 'Sales Target', 'Sales Actual', 'EBITDA Target', 'EBITDA Actual', 'Evidence Reference'],
+    ['Brand Code', 'Month', 'Sales Target', 'Sales Actual', 'EBITDA Target', 'EBITDA Actual', 'Evidence Reference'],
     ...companies.map((c) => [c.code, m, '', '', '', '', '']),
   ];
   const csv = '\uFEFF' + rows.map((r) => r.join(',')).join('\r\n');

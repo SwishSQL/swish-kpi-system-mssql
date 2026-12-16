@@ -34,8 +34,8 @@ export const POST = wrap(async (req: NextRequest) => {
   const b = schema.parse(await req.json());
 
   const company = await db.company.findUnique({ where: { id: b.companyId } });
-  if (!company) throw new ApiError(404, 'Company not found.');
-  if (!company.isActive) throw new ApiError(409, 'This company is inactive.');
+  if (!company) throw new ApiError(404, 'Brand not found.');
+  if (!company.isActive) throw new ApiError(409, 'This brand is inactive.');
   if (await periodClosed(b.month)) throw new ApiError(409, 'That reporting period is locked.');
 
   const old = await db.companyFinance.findUnique({ where: { companyId_month: { companyId: b.companyId, month: b.month } } });

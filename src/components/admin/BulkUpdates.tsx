@@ -5,11 +5,11 @@ import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 
 const KINDS = [
-  { kind: 'employee_company', title: 'Employee company update', perm: 'companies.manage', help: 'Employee ID, Company Code, Effective Quarter. Updates existing employees only; a change adds a history row.' },
+  { kind: 'department_brand', title: 'Department brand update', perm: 'companies.manage', help: 'Department, Brand Code, Effective Quarter (empty = this quarter; NONE removes the brand). Every employee follows their department. A change adds a history row.' },
   { kind: 'kpi_pillars', title: 'KPI Strategic Pillar update', perm: 'kpi_library.manage', help: 'KPI Code, Strategic Pillar. Classifies existing KPIs by code; nothing is created or renamed.' },
 ] as const;
 
-/** Update-only sheets for the company and pillar fields: preview first, then apply. */
+/** Update-only sheets for the brand and pillar fields: preview first, then apply. */
 export default function BulkUpdates() {
   const { can } = useApp();
   const ref = useRef<HTMLInputElement>(null);
@@ -39,7 +39,7 @@ export default function BulkUpdates() {
 
   return (
     <div className="card p-4 space-y-3">
-      <h3 className="text-sm font-bold text-slate-700">Bulk updates · company and strategic pillar</h3>
+      <h3 className="text-sm font-bold text-slate-700">Bulk updates · brand and strategic pillar</h3>
       <input ref={ref} type="file" accept=".csv,.xlsx,.xls" className="hidden"
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f && kind) { setFile(f); run(f, kind, true); } }} />
       <div className="grid gap-3 sm:grid-cols-2">
@@ -48,7 +48,8 @@ export default function BulkUpdates() {
             <div className="font-medium text-sm">{k.title}</div>
             <p className="text-xs text-slate-500 mb-2">{k.help}</p>
             <div className="flex gap-2">
-              <a className="btn-secondary btn-xs" href={`/api/imports/template?type=${k.kind}`}>↓ Template</a>
+              {/* The brand sheet comes filled with every department and its brand now. */}
+              <a className="btn-secondary btn-xs" href={`/api/imports/template?type=${k.kind}${k.kind === 'department_brand' ? '&withData=1' : ''}`}>↓ Template</a>
               <button className="btn-primary btn-xs" onClick={() => { setKind(k.kind); setRes(null); setErr(''); setTimeout(() => ref.current?.click(), 0); }}>⬆ Upload &amp; preview</button>
             </div>
           </div>

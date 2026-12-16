@@ -6,7 +6,7 @@ export function canSeeFinance(ctx: Ctx) {
 }
 
 export function requireFinanceAccess(ctx: Ctx) {
-  if (!canSeeFinance(ctx)) throw new ApiError(403, 'You do not have permission to view company financials.');
+  if (!canSeeFinance(ctx)) throw new ApiError(403, 'You do not have permission to view brand financials.');
 }
 
 export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;

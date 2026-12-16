@@ -80,8 +80,8 @@ export default function PillarDashboard() {
       for (const r of inPillar.filter((x) => (x.department ?? '—') === dept)) by.set(r.employeeId, [...(by.get(r.employeeId) ?? []), r]);
       table = {
         title: `${dept} · employees`,
-        head: ['Employee', 'Company', 'KPIs', 'Achievement'],
-        body: [...by.entries()].map(([id, rs]) => [<button key={id} className="text-teal-700 hover:underline" onClick={() => setEmp(id)}>{rs[0].name}<span className="ml-1 text-[10px] font-mono text-slate-400">{id}</span></button>, rs[0].company ?? 'Company Not Assigned', new Set(rs.map((x) => x.kpiCode)).size, pf(weighted(rs))]),
+        head: ['Employee', 'Brand', 'KPIs', 'Achievement'],
+        body: [...by.entries()].map(([id, rs]) => [<button key={id} className="text-teal-700 hover:underline" onClick={() => setEmp(id)}>{rs[0].name}<span className="ml-1 text-[10px] font-mono text-slate-400">{id}</span></button>, rs[0].company ?? 'No brand', new Set(rs.map((x) => x.kpiCode)).size, pf(weighted(rs))]),
       };
     } else {
       const by = new Map<string, Row[]>();
@@ -101,7 +101,7 @@ export default function PillarDashboard() {
   }
 
   const crumbs = [
-    company ? (data?.companies.find((c: any) => c.id === company)?.name ?? 'No company') : 'All companies',
+    company ? (data?.companies.find((c: any) => c.id === company)?.name ?? 'No brand') : 'All brands',
     pillar ? pillarLabel(pillar === 'NONE' ? null : pillar) : null,
     dept || null,
     emp ? inPillar.find((r) => r.employeeId === emp)?.name ?? emp : null,
@@ -114,7 +114,7 @@ export default function PillarDashboard() {
         <select className="input" value={year} onChange={(e) => setYear(Number(e.target.value))}>{[year - 2, year - 1, year, year + 1].filter((v, i, a) => a.indexOf(v) === i).map((y) => <option key={y}>{y}</option>)}</select>
         <div className="flex gap-1">{[1, 2, 3, 4].map((n) => <button key={n} className={n === quarter ? 'btn-primary btn-xs' : 'btn-secondary btn-xs'} onClick={() => setQuarter(n)}>Q{n}</button>)}</div>
         <select className="input" value={company} onChange={(e) => { setCompany(e.target.value); setDept(''); setEmp(''); }}>
-          <option value="">All companies</option><option value="none">Company Not Assigned</option>
+          <option value="">All brands</option><option value="none">No brand</option>
           {(data?.companies ?? []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <select className="input" value={pillar} onChange={(e) => { setPillar(e.target.value); setDept(''); setEmp(''); }}>
@@ -148,7 +148,7 @@ export default function PillarDashboard() {
           </div>
 
           {data.unclassifiedKpiRows > 0 && <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">{data.unclassifiedKpiRows} approved KPI result(s) belong to KPIs with no pillar yet - classify them in the KPI Library.</div>}
-          {data.unassignedCompanyEmployees > 0 && <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">{data.unassignedCompanyEmployees} employee(s) have no company for this quarter (Company Not Assigned).</div>}
+          {data.unassignedCompanyEmployees > 0 && <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">{data.unassignedCompanyEmployees} employee(s) have no brand for this quarter: their department is not linked to a brand yet.</div>}
 
           {table && (
             <div>

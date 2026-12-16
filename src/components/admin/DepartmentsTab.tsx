@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
+import { quarterLabel, shiftQuarter } from '@/lib/companies';
 
 export default function DepartmentsTab() {
   const { can } = useApp();
@@ -10,7 +11,12 @@ export default function DepartmentsTab() {
   const [msg, setMsg] = useState('');
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [form, setForm] = useState({ code: '', name: '', departmentManagerEmployeeId: '' });
+  // '' = any brand, 'none' = no brand, otherwise a brand id.
+  const [brandFilter, setBrandFilter] = useState('');
+  const [brands, setBrands] = useState<any[]>([]);
+  const [quarter, setQuarter] = useState('');
+  const [canManageBrands, setCanManageBrands] = useState(false);
+  const [form, setForm] = useState({ code: '', name: '', departmentManagerEmployeeId: '', companyId: '' });
   // null = closed. Holds the row being edited plus its working values.
   const [edit, setEdit] = useState<any>(null);
   const [editBusy, setEditBusy] = useState(false);
@@ -27,24 +33,36 @@ export default function DepartmentsTab() {
         if (statusFilter === 'inactive' && d.isActive) return false;
         if (statusFilter === 'no_manager' && d.departmentManagerEmployeeId) return false;
         if (statusFilter === 'empty' && d.employeeCount > 0) return false;
+        if (brandFilter === 'none' ? !!d.brandId : brandFilter && d.brandId !== brandFilter) return false;
         return true;
       }),
-    [allRows, q, statusFilter]
+    [allRows, q, statusFilter, brandFilter]
   );
 
   const load = useCallback(() => {
-    api('/api/departments').then((r) => setAllRows(r.departments)).catch((e) => setMsg(e.message));
+    api('/api/departments')
+      .then((r) => { setAllRows(r.departments); setQuarter(r.quarter ?? ''); setCanManageBrands(!!r.canManageBrands); })
+      .catch((e) => setMsg(e.message));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    api('/api/companies').then((r) => setBrands(r.companies)).catch(() => {});
+  }, []);
+  const activeBrands = useMemo(() => brands.filter((b) => b.isActive), [brands]);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setMsg('');
     try {
       await api('/api/departments', {
-        body: { ...form, departmentManagerEmployeeId: form.departmentManagerEmployeeId || null },
+        body: {
+          code: form.code,
+          name: form.name,
+          departmentManagerEmployeeId: form.departmentManagerEmployeeId || null,
+          ...(form.companyId ? { companyId: form.companyId } : {}),
+        },
       });
-      setForm({ code: '', name: '', departmentManagerEmployeeId: '' });
+      setForm({ code: '', name: '', departmentManagerEmployeeId: '', companyId: '' });
       load();
     } catch (err: any) {
       setMsg(err.message);
@@ -71,6 +89,9 @@ export default function DepartmentsTab() {
       isActive: d.isActive,
       employeeCount: d.employeeCount,
       originalName: d.name,
+      companyId: d.brandId ?? '',
+      originalCompanyId: d.brandId ?? '',
+      brandQuarter: quarter,
     });
   }
 
@@ -78,14 +99,25 @@ export default function DepartmentsTab() {
     e.preventDefault();
     setEditError('');
     setEditBusy(true);
+    const brandChanged = canManageBrands && edit.companyId !== edit.originalCompanyId;
+    if (!can('departments.manage') && !brandChanged) {
+      setEdit(null);
+      setEditBusy(false);
+      return;
+    }
     try {
       await api(`/api/departments/${edit.id}`, {
         method: 'PATCH',
         body: {
-          code: edit.code.trim(),
-          name: edit.name.trim(),
-          departmentManagerEmployeeId: edit.departmentManagerEmployeeId.trim() || null,
-          isActive: edit.isActive,
+          ...(can('departments.manage')
+            ? {
+                code: edit.code.trim(),
+                name: edit.name.trim(),
+                departmentManagerEmployeeId: edit.departmentManagerEmployeeId.trim() || null,
+                isActive: edit.isActive,
+              }
+            : {}),
+          ...(brandChanged ? { companyId: edit.companyId || null, brandEffectiveQuarter: edit.brandQuarter } : {}),
         },
       });
       setEdit(null);
@@ -111,17 +143,31 @@ export default function DepartmentsTab() {
           <option value="no_manager">Without a manager</option>
           <option value="empty">Without employees</option>
         </select>
-        {(q || statusFilter) && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setQ(''); setStatusFilter(''); }}>Clear</button>
+        <select className="input !text-[13px]" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
+          <option value="">All brands</option>
+          <option value="none">No brand</option>
+          {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>
+        {(q || statusFilter || brandFilter) && (
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setQ(''); setStatusFilter(''); setBrandFilter(''); }}>Clear</button>
         )}
         <span className="text-[12px] text-slate-400">{rows.length} of {allRows.length}</span>
       </div>
 
       {can('departments.manage') && (
-        <form onSubmit={create} className="card p-4 grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        <form onSubmit={create} className="card p-4 grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
           <div><label className="label">Code *</label><input className="input w-full" required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
           <div><label className="label">Name *</label><input className="input w-full" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
           <div><label className="label">Manager (Employee ID)</label><input className="input w-full" value={form.departmentManagerEmployeeId} onChange={(e) => setForm({ ...form, departmentManagerEmployeeId: e.target.value })} /></div>
+          {canManageBrands && (
+            <div>
+              <label className="label">Brand</label>
+              <select className="input w-full" value={form.companyId} onChange={(e) => setForm({ ...form, companyId: e.target.value })}>
+                <option value="">{activeBrands.length ? 'No brand' : 'No brands registered yet'}</option>
+                {activeBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>
+          )}
           <button className="btn-primary w-full sm:w-auto">+ Add Department</button>
         </form>
       )}
@@ -142,6 +188,10 @@ export default function DepartmentsTab() {
             <div className="mt-2">
               <div className="field"><span className="field-label">Employees</span><span className="field-value">{d.employeeCount}</span></div>
               <div className="field">
+                <span className="field-label">Brand</span>
+                <span className="field-value">{d.brandName ?? <span className="text-amber-600">No brand</span>}</span>
+              </div>
+              <div className="field">
                 <span className="field-label">Manager</span>
                 <span className="field-value">
                   {can('departments.manage') ? (
@@ -152,14 +202,18 @@ export default function DepartmentsTab() {
                 </span>
               </div>
             </div>
-            {can('departments.manage') && (
+            {can('departments.manage') ? (
               <div className="flex gap-1.5 mt-2.5">
                 <button className="btn-secondary btn-xs" onClick={() => openEdit(d)}>Edit</button>
                 <button className={`btn-xs ${d.isActive ? 'btn-danger' : 'btn-primary'}`} onClick={() => patch(d.id, { isActive: !d.isActive })}>
                   {d.isActive ? 'Deactivate' : 'Activate'}
                 </button>
               </div>
-            )}
+            ) : canManageBrands ? (
+              <div className="flex gap-1.5 mt-2.5">
+                <button className="btn-secondary btn-xs" onClick={() => openEdit(d)}>Change brand</button>
+              </div>
+            ) : null}
           </div>
         ))}
       </div>
@@ -172,9 +226,10 @@ export default function DepartmentsTab() {
               <th className="table-th">Code</th>
               <th className="table-th">Name</th>
               <th className="table-th">Department Manager</th>
+              <th className="table-th">Brand</th>
               <th className="table-th">Employees</th>
               <th className="table-th">Status</th>
-              {can('departments.manage') && <th className="table-th">Actions</th>}
+              {(can('departments.manage') || canManageBrands) && <th className="table-th">Actions</th>}
             </tr>
           </thead>
           <tbody>
@@ -189,20 +244,27 @@ export default function DepartmentsTab() {
                     d.departmentManagerName ?? d.departmentManagerEmployeeId ?? '—'
                   )}
                 </td>
+                <td className="table-td">
+                  {d.brandName ?? <span className="badge bg-amber-100 text-amber-700">No brand</span>}
+                </td>
                 <td className="table-td">{d.employeeCount}</td>
                 <td className="table-td">
                   <span className={`badge ${d.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
                     {d.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
-                {can('departments.manage') && (
+                {can('departments.manage') ? (
                   <td className="table-td whitespace-nowrap">
                     <button className="btn-secondary btn-xs mr-1" onClick={() => openEdit(d)}>Edit</button>
                     <button className={`btn-xs ${d.isActive ? 'btn-danger' : 'btn-primary'}`} onClick={() => patch(d.id, { isActive: !d.isActive })}>
                       {d.isActive ? 'Deactivate' : 'Activate'}
                     </button>
                   </td>
-                )}
+                ) : canManageBrands ? (
+                  <td className="table-td whitespace-nowrap">
+                    <button className="btn-secondary btn-xs" onClick={() => openEdit(d)}>Change brand</button>
+                  </td>
+                ) : null}
               </tr>
             ))}
           </tbody>
@@ -222,6 +284,7 @@ export default function DepartmentsTab() {
           >
             <h3 className="font-bold text-slate-800">Edit {edit.originalName}</h3>
 
+            {can('departments.manage') && (<>
             <div>
               <label className="label">Code *</label>
               <input className="input w-full" required value={edit.code} onChange={(e) => setEdit({ ...edit, code: e.target.value })} />
@@ -247,6 +310,38 @@ export default function DepartmentsTab() {
               <input type="checkbox" checked={edit.isActive} onChange={(e) => setEdit({ ...edit, isActive: e.target.checked })} />
               Active
             </label>
+            </>)}
+
+            {canManageBrands && (
+              <div className="space-y-2">
+                <div>
+                  <label className="label">Brand</label>
+                  <select className="input w-full" value={edit.companyId} onChange={(e) => setEdit({ ...edit, companyId: e.target.value })}>
+                    <option value="">{activeBrands.length ? 'No brand' : 'No brands registered yet'}</option>
+                    {activeBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    {edit.originalCompanyId && !activeBrands.some((b) => b.id === edit.originalCompanyId) && (
+                      <option value={edit.originalCompanyId}>{brands.find((b) => b.id === edit.originalCompanyId)?.name ?? 'Current brand'} (inactive)</option>
+                    )}
+                  </select>
+                </div>
+                {edit.companyId !== edit.originalCompanyId && edit.originalCompanyId && (
+                  <div>
+                    <label className="label">Effective from</label>
+                    <select className="input w-full" value={edit.brandQuarter} onChange={(e) => setEdit({ ...edit, brandQuarter: e.target.value })}>
+                      {[-4, -3, -2, -1, 0, 1, 2].map((n) => shiftQuarter(quarter, n)).map((o) => (
+                        <option key={o} value={o}>{quarterLabel(o)}{o === quarter ? ' (this quarter)' : ''}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-400">
+                  Everyone in this department belongs to its brand.
+                  {edit.originalCompanyId
+                    ? ' A move applies from the quarter picked; earlier quarters keep the old brand.'
+                    : ' The first brand also covers the quarters before it.'}
+                </p>
+              </div>
+            )}
 
             <div className="text-[11.5px] text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
               {edit.employeeCount} employee{edit.employeeCount === 1 ? '' : 's'} sit in this department. Renaming it

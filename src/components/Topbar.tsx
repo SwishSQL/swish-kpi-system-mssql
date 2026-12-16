@@ -33,7 +33,7 @@ export default function Topbar() {
     '/admin': 'Administration',
   };
   const ADMIN_TITLES: Record<string, string> = {
-    users: 'Users', companies: 'Companies', finance: 'Financial Submissions', departments: 'Departments', hierarchy: 'Reporting Hierarchy',
+    users: 'Users', companies: 'Brands', finance: 'Financial Submissions', departments: 'Departments', hierarchy: 'Reporting Hierarchy',
     kpis: 'KPI Library', assignments: 'KPI Assignments', periods: 'Submission Periods',
     permissions: 'Permissions', import: 'Import Data', audit: 'Audit Log',
   };

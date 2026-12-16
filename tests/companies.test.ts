@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { companyAt, quarterKey, quarterStart, parsePillar, isQuarterKey, pillarLabel } from '../src/lib/companies';
+import { brandAt, companyAt, quarterKey, quarterStart, parsePillar, isQuarterKey, pillarLabel, shiftQuarter } from '../src/lib/companies';
 
 describe('quarters', () => {
   it('maps dates to quarters', () => {
@@ -27,6 +27,38 @@ describe('company at a quarter', () => {
   it('is null before any assignment - never defaults to a company', () => {
     expect(companyAt(links, '2025-Q4')).toBeNull();
     expect(companyAt([], '2026-Q1')).toBeNull();
+  });
+});
+
+describe('department brand at a quarter', () => {
+  const links = [
+    { companyId: 'SWISH', effectiveQuarter: '2026-Q4' },
+    { companyId: 'MISHMASH', effectiveQuarter: '2027-Q2' },
+  ];
+  it('uses the latest link not after the quarter', () => {
+    expect(brandAt(links, '2026-Q4')).toBe('SWISH');
+    expect(brandAt(links, '2027-Q1')).toBe('SWISH');
+    expect(brandAt(links, '2027-Q2')).toBe('MISHMASH');
+    expect(brandAt(links, '2028-Q1')).toBe('MISHMASH');
+  });
+  it('gives quarters before the first link that first brand', () => {
+    expect(brandAt(links, '2026-Q1')).toBe('SWISH');
+    expect(brandAt(links, '2020-Q3')).toBe('SWISH');
+  });
+  it('is null with no link, or after the brand was removed', () => {
+    expect(brandAt([], '2026-Q4')).toBeNull();
+    const removed = [...links, { companyId: null, effectiveQuarter: '2027-Q3' }];
+    expect(brandAt(removed, '2027-Q2')).toBe('MISHMASH');
+    expect(brandAt(removed, '2027-Q3')).toBeNull();
+  });
+});
+
+describe('shifting quarters', () => {
+  it('crosses year ends both ways', () => {
+    expect(shiftQuarter('2026-Q4', 1)).toBe('2027-Q1');
+    expect(shiftQuarter('2027-Q1', -1)).toBe('2026-Q4');
+    expect(shiftQuarter('2026-Q4', -4)).toBe('2025-Q4');
+    expect(shiftQuarter('2026-Q2', 0)).toBe('2026-Q2');
   });
 });
 
