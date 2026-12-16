@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { pillarLabel } from '@/lib/companies';
 import { useApp } from '@/components/AppContext';
 import { api, fmt, monthKeyNow } from '@/lib/clientApi';
+import VacationPlanner from '@/components/VacationPlanner';
 import { AllRemindersDialog, DepartmentReminderDialog, fmtWhen } from '@/components/ReminderDialogs';
 
 const PERF_BADGE: Record<string, string> = {
@@ -76,7 +77,16 @@ function previewScore(row: any, actualStr: string): { score: number; perf: strin
  * each person's KPI rows to fill in, submit and approve.
  */
 export default function SubmissionsBoard() {
-  const { month, setMonth, departmentId, q, setQ, refreshKey, refresh, pendingPrevMonth } = useApp();
+  const { month, setMonth, departmentId, q, setQ, refreshKey, refresh, pendingPrevMonth, me, can } = useApp();
+  // Line managers, department managers, Compliance and admins mark their people On Vacation.
+  const canPlanVacations =
+    !!me &&
+    (me.hasReports ||
+      me.managedDepartmentIds.length > 0 ||
+      can('approvals.approve_compliance') ||
+      me.user.systemRole === 'ADMIN' ||
+      me.user.systemRole === 'SUPER_ADMIN');
+  const [planningVacations, setPlanningVacations] = useState(false);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
@@ -248,6 +258,15 @@ export default function SubmissionsBoard() {
           <span className="text-[11px] sm:text-xs text-amber-600 w-full sm:w-auto">{data.editable.reason}</span>
         )}
         <div className="hidden sm:block flex-1" />
+        {canPlanVacations && (
+          <button
+            className="btn-secondary !py-1 text-xs"
+            title="Mark the people you manage On Vacation for one or more months, including months ahead"
+            onClick={() => setPlanningVacations(true)}
+          >
+            🏖 On Vacation
+          </button>
+        )}
         <div className="flex gap-2 w-full sm:w-auto">
           <select className="input !py-1 text-xs flex-1 min-w-0 sm:flex-none" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">All submission statuses</option>
@@ -263,6 +282,10 @@ export default function SubmissionsBoard() {
           </select>
         </div>
       </div>
+
+      {planningVacations && (
+        <VacationPlanner month={month} onClose={() => setPlanningVacations(false)} onChanged={refresh} />
+      )}
 
       {pendingPrevMonth && month === monthKeyNow() && !bannerDismissed && (
         <div className="flex items-start gap-2.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[13px] px-3 py-2.5 mb-3">
