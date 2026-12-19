@@ -129,6 +129,10 @@ function companyCode(): string {
   return process.env.MENAITECH_COMPANY_CODE || 'EGT';
 }
 
+/** The company code and connection pool, for the other Menaitech readers (menaitechPositions.ts). */
+export const menaitechCompanyCode = companyCode;
+export const menaitechPool = () => pool();
+
 const globalForPool = globalThis as unknown as { menaitechPool?: Promise<sql.ConnectionPool> };
 
 function pool(): Promise<sql.ConnectionPool> {

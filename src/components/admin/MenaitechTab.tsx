@@ -152,6 +152,8 @@ export default function MenaitechTab() {
           ))}
       </div>
 
+      {data.enabled && <PositionsCard last={data.positions} onDone={load} />}
+
       {/* Run progress */}
       {data.run && (
         <div className="card p-3 text-sm flex items-center gap-3">
@@ -288,6 +290,105 @@ export default function MenaitechTab() {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Positions pulled FROM Menaitech: daily at 03:00 and on demand. Menaitech
+ * wins - any position edited in the KPI app is overwritten.
+ */
+function PositionsCard({ last, onDone }: { last: any; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [shown, setShown] = useState<any>(null);
+
+  async function run(dryRun: boolean) {
+    if (!dryRun && !confirm("Overwrite every employee's position in the KPI app with the position in Menaitech?")) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const { result } = await api('/api/integrations/menaitech/sync', { body: { action: 'sync_positions', dryRun } });
+      setShown(result);
+      setMsg({
+        ok: true,
+        text: dryRun
+          ? `Preview: ${result.changed} position(s) would change. Nothing was written.`
+          : `${result.changed} position(s) updated from Menaitech, ${result.unchanged} already right.`,
+      });
+      if (!dryRun) onDone();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const r = shown ?? last;
+  return (
+    <div className="card p-4 space-y-2">
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
+        <div>
+          <div className="text-xs text-slate-400">Positions from Menaitech</div>
+          <div className="font-semibold">Overwritten daily at 03:00 - Menaitech wins</div>
+        </div>
+        <div>
+          <div className="text-xs text-slate-400">Last run</div>
+          <div className="font-semibold">
+            {last ? (
+              <>
+                {new Date(last.at).toLocaleString()} · {last.changed} changed · {last.unchanged} unchanged
+              </>
+            ) : (
+              <span className="text-slate-500">Never</span>
+            )}
+          </div>
+        </div>
+        <div className="flex-1" />
+        <button className="btn-secondary" disabled={busy} onClick={() => run(true)}>
+          Preview
+        </button>
+        <button className="btn-primary" disabled={busy} onClick={() => run(false)}>
+          {busy ? 'Working…' : 'Sync positions now'}
+        </button>
+      </div>
+      {msg && <Banner msg={msg} />}
+      {r && (r.notInMenaitech?.length > 0 || r.noPositionInMenaitech?.length > 0) && (
+        <div className="text-xs text-slate-500">
+          {r.notInMenaitech.length > 0 && <>Not in Menaitech (left as is): {r.notInMenaitech.join(', ')}. </>}
+          {r.noPositionInMenaitech.length > 0 && <>No position in Menaitech (left as is): {r.noPositionInMenaitech.join(', ')}.</>}
+        </div>
+      )}
+      {r?.changes?.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-slate-600">
+            {r.dryRun ? 'Would change' : 'Changed'} ({r.changes.length}
+            {!shown && last?.changed > r.changes.length ? ` of ${last.changed}` : ''})
+          </summary>
+          <div className="max-h-72 overflow-auto mt-2">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-400">
+                  <th className="py-1 pr-3">Employee</th>
+                  <th className="py-1 pr-3">Was</th>
+                  <th className="py-1">Menaitech</th>
+                </tr>
+              </thead>
+              <tbody>
+                {r.changes.map((c: any) => (
+                  <tr key={c.employeeId} className="border-t border-slate-100">
+                    <td className="py-1 pr-3 whitespace-nowrap">
+                      {c.employeeId} · {c.fullName}
+                    </td>
+                    <td className="py-1 pr-3 text-slate-500">{c.from || '—'}</td>
+                    <td className="py-1">{c.to}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </div>
   );
 }

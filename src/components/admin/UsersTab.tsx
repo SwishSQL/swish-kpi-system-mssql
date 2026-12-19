@@ -515,6 +515,7 @@ export default function UsersTab() {
               <div className="sm:col-span-2">
                 <label className="label">Position</label>
                 <input className="input w-full" value={editing.position} onChange={(e) => setEditing({ ...editing, position: e.target.value })} />
+                <p className="text-xs text-slate-400 mt-1">Taken from Menaitech every night at 03:00 - a change here is overwritten if the employee is in Menaitech.</p>
               </div>
               <div className="sm:col-span-2 text-[12px] text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
                 Brand: <b className="text-slate-700">{editing.departmentId ? brandOfDept(editing.departmentId) ?? 'No brand' : 'No brand'}</b>
