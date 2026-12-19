@@ -14,6 +14,7 @@ import {
   setMenaitechPaused,
   startBackgroundRun,
 } from '@/lib/menaitech';
+import { lastPositionSync, syncPositionsFromMenaitech } from '@/lib/menaitechPositions';
 
 export const dynamic = 'force-dynamic';
 
@@ -108,6 +109,7 @@ export const GET = wrap(async (req: NextRequest) => {
     paused: await isMenaitechPaused(),
     target: menaitechTarget(),
     run: currentRun(),
+    positions: await lastPositionSync(),
     months,
     month,
     counts,
@@ -125,6 +127,8 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retry_failed'), month: z.string().regex(monthRe) }),
   // Compare every month with Menaitech and re-sync the employee-months that differ.
   z.object({ action: z.literal('repair') }),
+  // Overwrite every KPI employee's position with Menaitech's (dryRun: preview only).
+  z.object({ action: z.literal('sync_positions'), dryRun: z.boolean().optional() }),
   z.object({ action: z.literal('pause') }),
   z.object({ action: z.literal('resume') }),
 ]);
@@ -151,6 +155,16 @@ export const POST = wrap(async (req: NextRequest) => {
 
   if (!menaitechEnabled()) {
     throw new ApiError(409, 'Menaitech sync is switched off on the server (MENAITECH_SYNC_ENABLED / MENAITECH_DB_* in .env).');
+  }
+
+  if (body.action === 'sync_positions') {
+    const result = await syncPositionsFromMenaitech({
+      source: body.dryRun ? 'preview from the Menaitech Sync screen' : 'Menaitech Sync screen',
+      userId: ctx.user.id,
+      dryRun: body.dryRun,
+    });
+    if (!body.dryRun) await audit({ action: 'sync_positions', changed: result.changed, unchanged: result.unchanged });
+    return NextResponse.json({ ok: true, result });
   }
 
   if (body.action === 'repair') {

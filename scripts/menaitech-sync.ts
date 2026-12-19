@@ -5,16 +5,21 @@
  *   npx tsx scripts/menaitech-sync.ts --recent           # current + previous month, then --repair
  *   npx tsx scripts/menaitech-sync.ts --check            # list months that differ, change nothing
  *   npx tsx scripts/menaitech-sync.ts --repair           # re-sync every month that differs
+ *   npx tsx scripts/menaitech-sync.ts --positions        # overwrite KPI positions with Menaitech's
+ *   npx tsx scripts/menaitech-sync.ts --positions --dry-run   # list what would change, write nothing
  *
  * --recent is the nightly safety net (scripts/menaitech/register-nightly-task.ps1):
  * it catches anything an approval-time push missed (Menaitech down, app
  * restarted mid-push), then compares ALL months with Menaitech (findDrift) and
  * re-syncs the ones that differ - weights edited later, results imported or
  * removed, a plan deleted by hand. It does nothing while the sync is paused on
- * the Menaitech Sync screen. Reads MENAITECH_* and DATABASE_URL from .env.
+ * the Menaitech Sync screen. --positions runs daily at 03:00 (pulls positions
+ * FROM Menaitech, so the push pause does not stop it).
+ * Reads MENAITECH_* and DATABASE_URL from .env.
  */
 import { db } from '../src/lib/db';
 import { findDrift, isMenaitechPaused, menaitechEnabled, syncEmployeeMonth, syncMonth } from '../src/lib/menaitech';
+import { syncPositionsFromMenaitech } from '../src/lib/menaitechPositions';
 
 const stamp = () => new Date().toISOString();
 
@@ -60,6 +65,18 @@ async function main() {
     return;
   }
 
+  if (args[0] === '--positions') {
+    const dryRun = args.includes('--dry-run');
+    const r = await syncPositionsFromMenaitech({ source: dryRun ? 'cli dry run' : 'daily 03:00 / cli', dryRun });
+    for (const c of r.changes) console.log(`  ${c.employeeId} ${c.fullName}: "${c.from ?? ''}" -> "${c.to}"`);
+    console.log(
+      `${stamp()} positions${dryRun ? ' (dry run, nothing written)' : ''}: ${r.changed} changed, ${r.unchanged} already right, ` +
+        `${r.notInMenaitech.length} not in Menaitech${r.notInMenaitech.length ? ` (${r.notInMenaitech.join(', ')})` : ''}, ` +
+        `${r.noPositionInMenaitech.length} without a position in Menaitech`
+    );
+    return;
+  }
+
   if (args[0] === '--check') {
     const drift = await findDrift();
     for (const d of drift) console.log(`${d.month} ${d.employeeId}: ${d.reason}`);
@@ -73,7 +90,7 @@ async function main() {
   }
 
   const [month, ...employeeIds] = args;
-  if (!/^\d{4}-\d{2}$/.test(month ?? '')) throw new Error('usage: menaitech-sync.ts YYYY-MM [employeeId ...] | --recent | --check | --repair');
+  if (!/^\d{4}-\d{2}$/.test(month ?? '')) throw new Error('usage: menaitech-sync.ts YYYY-MM [employeeId ...] | --recent | --check | --repair | --positions [--dry-run]');
   let ids: string[] | undefined;
   if (employeeIds.length) {
     ids = (await db.employeeProfile.findMany({ where: { employeeId: { in: employeeIds } }, select: { id: true } })).map((p) => p.id);
