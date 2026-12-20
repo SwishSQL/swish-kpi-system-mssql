@@ -9,6 +9,7 @@ import { loadTeamScope } from '@/lib/teamScope';
 import { notifyUsers, complianceUserIds } from '@/lib/notify';
 import { currentCompanyMap } from '@/lib/companyQueries';
 import { quarterKey, pillarLabel } from '@/lib/companies';
+import { frequencyLabel } from '@/lib/kpiExceptions';
 
 export const dynamic = 'force-dynamic';
 
@@ -113,6 +114,8 @@ export const GET = wrap(async (req: NextRequest) => {
       threshold: a.threshold,
       weight: a.weight,
       frequency: a.frequency,
+      // Display only - see frequencyLabel(); the stored value is untouched.
+      frequencyLabel: frequencyLabel(a.frequency),
       formOfSubmission: a.formOfSubmission,
       effectiveFrom: a.effectiveFrom,
       effectiveTo: a.effectiveTo,

@@ -18,6 +18,11 @@ const I = {
   import: <path d="M12 4v10M8 10l4 4 4-4M5 19h14" />,
   audit: <path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5M18.4 3.6a2 2 0 0 1 2.8 2.8L13 14.6 9 15.4l.8-4L18.4 3.6Z" />,
   sync: <path d="M4 4v6h6M20 20v-6h-6M5.6 15a7 7 0 0 0 12.3 2.3M18.4 9A7 7 0 0 0 6.1 6.7" />,
+  scorecard: <path d="M4 5h16v14H4zM8 9h8M8 13h5M16 13l1 1 2-2" />,
+  finance: <path d="M12 3v18M16.5 7.5c0-1.7-2-3-4.5-3s-4.5 1.3-4.5 3 2 2.5 4.5 3 4.5 1.3 4.5 3-2 3-4.5 3-4.5-1.3-4.5-3" />,
+  brands: <path d="M4 20V9l8-5 8 5v11M9 20v-6h6v6M4 20h16" />,
+  control: <path d="M12 3l7 3v5c0 4.4-3 8.4-7 9.5-4-1.1-7-5.1-7-9.5V6l7-3ZM12 8v4M12 15.5v.5" />,
+  rewards: <path d="M12 14a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM8.5 13 7 21l5-3 5 3-1.5-8" />,
   logout: <path d="M15 12H4M8 8l-4 4 4 4M12 4h6a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6" />,
 };
 
@@ -34,20 +39,57 @@ export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
 
-  const adminItems = [
-    { key: 'users', label: 'Users', icon: I.users, show: can('users.view') },
-    { key: 'companies', label: 'Brands', icon: I.departments, show: can('companies.view') },
-    { key: 'finance', label: 'Financial Submissions', icon: I.import, show: can('finance.view') || can('finance.targets') || can('finance.enter') || can('finance.approve') },
-    { key: 'departments', label: 'Departments', icon: I.departments, show: can('departments.view') },
-    { key: 'hierarchy', label: 'Hierarchy', icon: I.hierarchy, show: can('hierarchy.view') || can('hierarchy.view_department') },
-    { key: 'kpis', label: 'KPI Library', icon: I.kpis, show: can('kpi_library.view') },
-    { key: 'assignments', label: 'Assignments', icon: I.assignments, show: can('kpi_assignments.view') },
-    { key: 'periods', label: 'Periods', icon: I.periods, show: can('periods.manage') },
-    { key: 'permissions', label: 'Permissions', icon: I.permissions, show: can('permissions.manage') },
-    { key: 'import', label: 'Import Data', icon: I.import, show: can('imports.run') },
-    { key: 'audit', label: 'Audit Log', icon: I.audit, show: can('audit_logs.view') },
-    { key: 'menaitech', label: 'Menaitech Sync', icon: I.sync, show: !!me?.canMenaitechSync },
-  ].filter((x) => x.show);
+  // Admin tabs (all under /admin; the tab is app state, so existing links keep working).
+  const tab = (key: string, label: string, icon: React.ReactNode, show: boolean) => ({ kind: 'tab' as const, key, label, icon, show });
+  const link = (href: string, label: string, icon: React.ReactNode) => ({ kind: 'link' as const, key: href, label, icon, show: true });
+  const canFinance = can('finance.view') || can('finance.targets') || can('finance.enter') || can('finance.approve');
+  const groups = [
+    {
+      title: 'Performance',
+      items: [
+        link('/dashboard', 'Dashboard', I.dashboard),
+        link('/scorecard', 'Scorecard', I.scorecard),
+        link('/', 'Submissions', I.submissions),
+        tab('finance', 'Financial Submissions', I.finance, canFinance),
+      ],
+    },
+    {
+      title: 'KPI Management',
+      items: [
+        tab('kpis', 'KPI Library', I.kpis, can('kpi_library.view')),
+        tab('assignments', 'Assignments', I.assignments, can('kpi_assignments.view')),
+        tab('periods', 'Periods', I.periods, can('periods.manage')),
+      ],
+    },
+    {
+      title: 'Organization',
+      items: [
+        tab('companies', 'Brands', I.brands, can('companies.view')),
+        tab('departments', 'Departments', I.departments, can('departments.view')),
+        tab('hierarchy', 'Hierarchy', I.hierarchy, can('hierarchy.view') || can('hierarchy.view_department')),
+        tab('users', 'Users', I.users, can('users.view')),
+      ],
+    },
+    {
+      title: 'Governance & Administration',
+      items: [
+        tab('control', 'Compliance Control Center', I.control, can('dashboards.view_all')),
+        // Display only - the Rewards & Tiers routes check the Admin/HR role themselves.
+        tab('rewards', 'Rewards & Tiers', I.rewards, !!me?.isAdminHr),
+        tab('permissions', 'Permissions', I.permissions, can('permissions.manage')),
+        tab('import', 'Import Data', I.import, can('imports.run')),
+        tab('audit', 'Audit Log', I.audit, can('audit_logs.view')),
+        tab('menaitech', 'Menaitech Sync', I.sync, !!me?.canMenaitechSync),
+      ],
+    },
+  ]
+    .map((g) => ({ ...g, items: g.items.filter((i) => i.show) }))
+    .filter((g) => g.items.length > 0);
+  // The admin page opens the first tab the user may see when none is chosen;
+  // that order is the admin page's, so the highlight follows it.
+  const adminOrder = ['users', 'companies', 'finance', 'departments', 'hierarchy', 'kpis', 'assignments', 'periods', 'permissions', 'import', 'audit', 'control', 'rewards', 'menaitech'];
+  const visibleTabs = groups.flatMap((g) => g.items).filter((i) => i.kind === 'tab').map((i) => i.key);
+  const defaultTab = adminOrder.find((k) => visibleTabs.includes(k)) ?? '';
 
   async function logout() {
     await api('/api/auth/logout', { body: {} }).catch(() => {});
@@ -60,7 +102,8 @@ export default function Sidebar() {
       <Link
         href={href}
         onClick={() => setSidebarOpen(false)}
-        className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition ${
+        aria-current={active ? 'page' : undefined}
+        className={`flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
           active
             ? 'bg-brand-600 text-white shadow-lg shadow-brand-600/20'
             : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
@@ -87,46 +130,38 @@ export default function Sidebar() {
         </div>
       </div>
 
-      {/* Main nav */}
-      <nav className="px-3 space-y-1">
-        {mainLink('/scorecard', 'Scorecard', I.dashboard)}
-        {mainLink('/', 'Submissions', I.submissions)}
-        {mainLink('/dashboard', 'Dashboard', I.dashboard)}
-      </nav>
-
-      {/* Admin group */}
-      {adminItems.length > 0 && (
-        <>
-          <div className="px-6 mt-6 mb-2 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
-            Administration
+      <nav className="px-3 overflow-y-auto flex-1 min-h-0 pb-4" aria-label="Main">
+        {groups.map((g, gi) => (
+          <div key={g.title} className={gi ? 'mt-5' : ''}>
+            <div className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">{g.title}</div>
+            <div className="space-y-0.5">
+              {g.items.map((item) => {
+                if (item.kind === 'link') return <div key={item.key}>{mainLink(item.key, item.label, item.icon)}</div>;
+                const active = pathname === '/admin' && (adminTab || defaultTab) === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    onClick={() => {
+                      setAdminTab(item.key);
+                      setSidebarOpen(false);
+                      if (pathname !== '/admin') router.push('/admin');
+                    }}
+                    aria-current={active ? 'page' : undefined}
+                    className={`w-full flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition text-left ${
+                      active
+                        ? 'bg-white/[0.1] text-white ring-1 ring-white/10'
+                        : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon d={item.icon} />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <nav className="px-3 space-y-0.5 overflow-y-auto flex-1 min-h-0 pb-4">
-            {adminItems.map((item) => {
-              const active = pathname === '/admin' && (adminTab || adminItems[0].key) === item.key;
-              return (
-                <button
-                  key={item.key}
-                  onClick={() => {
-                    setAdminTab(item.key);
-                    setSidebarOpen(false);
-                    if (pathname !== '/admin') router.push('/admin');
-                  }}
-                  className={`w-full flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition text-left ${
-                    active
-                      ? 'bg-white/[0.1] text-white ring-1 ring-white/10'
-                      : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
-                  }`}
-                >
-                  <Icon d={item.icon} />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-        </>
-      )}
-
-      {adminItems.length === 0 && <div className="flex-1" />}
+        ))}
+      </nav>
 
       {/* User card */}
       <div className="p-3 border-t border-white/[0.07]">

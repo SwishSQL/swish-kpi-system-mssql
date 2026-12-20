@@ -18,7 +18,9 @@ export type EmployeeState = 'RETURNED' | 'NOT_SUBMITTED' | 'APPROVED' | 'AWAITIN
 export function classifyEmployee(
   states: ({ submissionStatus: string; stage: string } | undefined)[]
 ): EmployeeState {
-  if (states.some((x) => x && (x.submissionStatus === 'REJECTED' || x.submissionStatus === 'REOPENED'))) return 'RETURNED';
+  // Only a KPI still in the chain can be "sent back": reopening a locked period
+  // marks its approved results REOPENED while they stay APPROVED.
+  if (states.some((x) => x && x.stage !== 'APPROVED' && (x.submissionStatus === 'REJECTED' || x.submissionStatus === 'REOPENED'))) return 'RETURNED';
   if (!states.every((x) => !!x)) return 'NOT_SUBMITTED';
   if (states.every((x) => x!.stage === 'APPROVED')) return 'APPROVED';
   return 'AWAITING';

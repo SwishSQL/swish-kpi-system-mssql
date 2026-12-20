@@ -1,12 +1,14 @@
 'use client';
 
 import { PILLARS, pillarLabel } from '@/lib/companies';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
+import { takeAdminDepartmentHint } from '@/lib/adminLinks';
 import BulkUpload from '@/components/admin/BulkUpload';
 import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
+import type { KpiExceptionType, KpiExceptionsResult, KpiExceptionRow } from '@/lib/kpiExceptions';
 
 const PILLAR_STYLE: Record<string, string> = {
   GROW_PROFITABILITY: 'bg-emerald-100 text-emerald-700',
@@ -15,6 +17,20 @@ const PILLAR_STYLE: Record<string, string> = {
 };
 
 const MATRIX_LABEL: Record<string, string> = { UNIT: 'Unit', TIME: 'Time', PERCENTAGE: 'Percentage' };
+
+/** The read-only library checks, in the order the strip shows them (see src/lib/kpiExceptions.ts). */
+const EXCEPTION_CHIPS: { type: KpiExceptionType; label: string; hint: string }[] = [
+  { type: 'UNCLASSIFIED', label: 'Unclassified', hint: 'Active KPIs with no strategic pillar yet.' },
+  { type: 'MISSING_FIELDS', label: 'Missing definition fields', hint: 'Active KPIs missing a description, calculation method, default target, default threshold or form of submission.' },
+  { type: 'NOT_ASSIGNED', label: 'Not assigned this month', hint: 'Approved, active KPIs nobody holds in the selected month (same rule as the "Held by" column).' },
+  { type: 'POTENTIAL_DUPLICATE', label: 'Potential duplicates', hint: 'Active KPIs whose names match once case, spacing and punctuation are ignored - across departments too. Review only.' },
+  { type: 'INVALID_TARGET', label: 'Invalid target / threshold', hint: 'Target or threshold missing, or the threshold on the wrong side of the target for the direction (higher is better: threshold at or below target; lower is better: at or above).' },
+];
+
+/** "Higher is better" / "Lower is better" - the server sends it; the same U/D reading scoring uses. */
+const directionOf = (k: any): string => k.direction ?? (k.varianceIndicator === 'U' ? 'Higher is better' : 'Lower is better');
+/** One display label per frequency spelling - display only, the stored value is never changed. */
+const freqOf = (k: any): string => k.frequencyLabel ?? k.frequency ?? '';
 
 const EMPTY = {
   kpiCode: '', kpiName: '', description: '', calculationMethod: '', varianceIndicator: 'U',
@@ -58,12 +74,20 @@ export default function KpisTab() {
   const [q, setQ] = useState('');
   // '' = every department, '_other' = KPIs that name no department, else a department id.
   const [deptFilter, setDeptFilter] = useState('');
+  // A shortcut from the Departments tab opens this tab filtered to that department.
+  useEffect(() => { const d = takeAdminDepartmentHint('kpis'); if (d) setDeptFilter(d); }, []);
   const [freqFilter, setFreqFilter] = useState('');
   const [varFilter, setVarFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
   const [approvalFilter, setApprovalFilter] = useState('');
   // '' = all, 'none' = not classified yet, otherwise a pillar code.
   const [pillarFilter, setPillarFilter] = useState('');
+  // Read-only library checks for the month (src/lib/kpiExceptions.ts), and
+  // which one - if any - narrows the table.
+  const [exceptions, setExceptions] = useState<KpiExceptionsResult | null>(null);
+  const [exceptionFilter, setExceptionFilter] = useState<KpiExceptionType | ''>('');
+  // KPI open in the read-only definition view.
+  const [viewing, setViewing] = useState<any>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulkPillar, setBulkPillar] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -94,7 +118,7 @@ export default function KpisTab() {
   const canDelete = me?.user.systemRole === 'SUPER_ADMIN' || me?.user.systemRole === 'ADMIN';
   const myDepartments = departments.filter((d: any) => managedDepartmentIds.includes(d.id));
 
-  const load = useCallback(() => {
+  const loadList = useCallback(() => {
     api(`/api/kpis?q=${encodeURIComponent(q)}&month=${encodeURIComponent(month)}`)
       .then((r) => {
         setAllRows(r.kpis);
@@ -109,10 +133,33 @@ export default function KpisTab() {
       .catch((e) => setMsg(e.message));
   }, [q, month]);
 
+  // Read-only: never changes a KPI. A failure here only hides the strip.
+  const loadExceptions = useCallback(() => {
+    api(`/api/kpis/exceptions?month=${encodeURIComponent(month)}`)
+      .then((r) => setExceptions(r))
+      .catch(() => setExceptions(null));
+  }, [month]);
+
+  // After any change (save, approve, import...) both the list and the checks
+  // are re-read; typing a search only re-reads the list.
+  const load = useCallback(() => {
+    loadList();
+    loadExceptions();
+  }, [loadList, loadExceptions]);
+
   useEffect(() => {
-    const t = setTimeout(load, 250);
+    const t = setTimeout(loadList, 250);
     return () => clearTimeout(t);
-  }, [load]);
+  }, [loadList]);
+
+  useEffect(() => {
+    loadExceptions();
+  }, [loadExceptions]);
+
+  const exceptionById = useMemo(
+    () => new Map<string, KpiExceptionRow>((exceptions?.rows ?? []).map((r) => [r.kpiId, r])),
+    [exceptions]
+  );
 
   // One entry per real department. The library's free-text ownership ("HR",
   // "Human Resources", "HR / Finance", ...) is resolved to departments by the
@@ -131,15 +178,19 @@ export default function KpisTab() {
       .sort((a, b) => a.name.localeCompare(b.name));
     return { list, other };
   }, [allRows, deptName]);
+  // One entry per display label, so "monthly", "Monthly" and "MONTHLY" are
+  // one choice - the stored spellings are left exactly as they are.
   const freqOptions = useMemo(
-    () => [...new Set(allRows.map((k) => k.frequency).filter(Boolean))].sort(),
+    () => [...new Set(allRows.map(freqOf).filter(Boolean))].sort(),
     [allRows]
   );
 
-  const rows = useMemo(() => {
-    const filtered = allRows.filter((k) => {
+  // Every filter except the library check - what the check counts are taken
+  // over, so a count is exactly what clicking it shows.
+  const baseRows = useMemo(() => {
+    return allRows.filter((k) => {
       if (deptFilter === '_other' ? (k.departmentIds ?? []).length > 0 : deptFilter && !(k.departmentIds ?? []).includes(deptFilter)) return false;
-      if (freqFilter && k.frequency !== freqFilter) return false;
+      if (freqFilter && freqOf(k) !== freqFilter) return false;
       if (varFilter && k.varianceIndicator !== varFilter) return false;
       if (statusFilter === 'active' && !k.isActive) return false;
       if (statusFilter === 'inactive' && k.isActive) return false;
@@ -148,6 +199,17 @@ export default function KpisTab() {
       if (pillarFilter === 'none' ? !!k.strategicPillar : pillarFilter && k.strategicPillar !== pillarFilter) return false;
       return true;
     });
+  }, [allRows, deptFilter, freqFilter, varFilter, statusFilter, approvalFilter, pillarFilter]);
+  const exceptionCounts = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const k of baseRows) for (const t of exceptionById.get(k.id)?.exceptions ?? []) c[t] = (c[t] ?? 0) + 1;
+    return c;
+  }, [baseRows, exceptionById]);
+
+  const rows = useMemo(() => {
+    const filtered = exceptionFilter
+      ? baseRows.filter((k) => exceptionById.get(k.id)?.exceptions.includes(exceptionFilter))
+      : baseRows;
     // Whoever can act on a pending KPI - approving it, or waiting to hear back
     // on their own proposal - needs it at the top, not buried somewhere in
     // seven hundred rows sorted by code.
@@ -156,10 +218,10 @@ export default function KpisTab() {
       return [...filtered].sort((a, b) => rank(a) - rank(b));
     }
     return filtered;
-  }, [allRows, deptFilter, freqFilter, varFilter, statusFilter, approvalFilter, pillarFilter, canApprove, canPropose]);
+  }, [baseRows, exceptionFilter, exceptionById, canApprove, canPropose]);
   const unclassifiedCount = allRows.filter((k) => !k.strategicPillar).length;
   const activeFilters =
-    [deptFilter, freqFilter, varFilter, approvalFilter, pillarFilter].filter(Boolean).length +
+    [deptFilter, freqFilter, varFilter, approvalFilter, pillarFilter, exceptionFilter].filter(Boolean).length +
     (statusFilter !== 'active' ? 1 : 0);
   const pendingCount = allRows.filter((k) => k.approvalStatus === 'PENDING').length;
   // Cards first, as on the Submissions screen - unless the person is already
@@ -178,6 +240,7 @@ export default function KpisTab() {
     setStatusFilter('active');
     setApprovalFilter('');
     setPillarFilter('');
+    setExceptionFilter('');
     setPicked(new Set());
   };
   const deptLabel = deptFilter === '_other' ? 'Other - no department' : deptName.get(deptFilter) ?? '';
@@ -389,7 +452,7 @@ export default function KpisTab() {
           <option value="none">Not classified{unclassifiedCount > 0 ? ` (${unclassifiedCount})` : ''}</option>
         </select>
         {activeFilters > 0 && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setFreqFilter(''); setVarFilter(''); setStatusFilter('active'); setApprovalFilter(''); setPillarFilter(''); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setFreqFilter(''); setVarFilter(''); setStatusFilter('active'); setApprovalFilter(''); setPillarFilter(''); setExceptionFilter(''); }}>
             Clear
           </button>
         )}
@@ -433,6 +496,46 @@ export default function KpisTab() {
           }`}
         >
           {msg}
+        </div>
+      )}
+
+      {exceptions && (
+        <div className="card px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-semibold text-slate-700">Library checks</span>
+            <span className="text-[11.5px] text-slate-400">{month} · review only</span>
+            {EXCEPTION_CHIPS.map((c) => {
+              const n = exceptionCounts[c.type] ?? 0;
+              const on = exceptionFilter === c.type;
+              return (
+                <button
+                  key={c.type}
+                  type="button"
+                  title={c.hint}
+                  aria-pressed={on}
+                  onClick={() => {
+                    setExceptionFilter(on ? '' : c.type);
+                    setPicked(new Set());
+                  }}
+                  className={`rounded-full border px-2.5 py-0.5 text-[12px] transition ${
+                    on
+                      ? 'border-brand-500 bg-brand-50 text-brand-700'
+                      : n > 0
+                        ? 'border-amber-200 bg-amber-50 text-amber-800 hover:border-amber-400'
+                        : 'border-slate-200 bg-white text-slate-400 hover:border-slate-300'
+                  }`}
+                >
+                  {c.label} <b className="tabular-nums">{n}</b>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1.5 text-[11px] leading-snug text-slate-400">
+            Counted over the active KPIs the filters above leave in view; click one to list them. These checks only read
+            the library - nothing is classified, merged or corrected. Data source, baseline, per-KPI evidence, effective
+            period and version history are not recorded per KPI; evidence is mandatory for every KPI when results are
+            submitted.
+          </p>
         </div>
       )}
 
@@ -512,9 +615,9 @@ export default function KpisTab() {
               <option value="PERCENTAGE">Percentage</option>
             </select>
             <p className="text-[11px] text-slate-400 mt-1">
-              {form.matrixType === 'PERCENTAGE'
-                ? 'The actual value entered IS the score (inverted automatically for a Lower-is-better KPI).'
-                : 'Scored as Actual vs Target, the way this system always has.'}
+              {/* Every matrix scores the same way - see computeScore in src/lib/scoring.ts. */}
+              Says how the KPI is measured; it does not change scoring. Every matrix is scored as Actual ÷ Target
+              (Target ÷ Actual when lower is better), capped at 100%.
             </p>
           </div>
           <div>
@@ -656,7 +759,7 @@ export default function KpisTab() {
         <div className="card p-8 text-center text-sm text-slate-400">No KPIs match the current filters.</div>
       )}
       <div className={!showKpiList || rows.length === 0 ? 'hidden' : 'card table-scroll'}>
-        <table className="w-full min-w-[1050px]">
+        <table className="w-full min-w-[1250px]">
           <thead className="bg-slate-50">
             <tr>
               {canManage && (
@@ -670,18 +773,20 @@ export default function KpisTab() {
                 </th>
               )}
               <th className="table-th">Code</th>
-              <th className="table-th">Name</th>
+              <th className="table-th">Name / Description</th>
+              {exceptionFilter && <th className="table-th">Check</th>}
               <th className="table-th">Pillar</th>
-              <th className="table-th">Var</th>
+              <th className="table-th">Direction</th>
+              <th className="table-th">Calculation</th>
               <th className="table-th">Target</th>
               <th className="table-th">Thresh.</th>
               <th className="table-th">Wt%</th>
               <th className="table-th">Freq</th>
-              <th className="table-th">Matrix</th>
-              <th className="table-th">Department</th>
+              <th className="table-th">Matrix / Unit</th>
+              <th className="table-th">Department / Owner</th>
               <th className="table-th">Held by in {month}</th>
               <th className="table-th">Status</th>
-              {(canApprove || canPropose || canReviewEdits) && <th className="table-th">Approval</th>}
+              <th className="table-th">Approval</th>
               {(canApprove || canReviewEdits) && <th className="table-th"></th>}
               {(canManage || canPropose) && <th className="table-th"></th>}
             </tr>
@@ -700,7 +805,24 @@ export default function KpisTab() {
                   </td>
                 )}
                 <td className="table-td font-mono text-xs">{k.kpiCode}</td>
-                <td className="table-td max-w-[280px] truncate" title={k.kpiName}>{k.kpiName}</td>
+                <td className="table-td max-w-[280px]">
+                  <button
+                    type="button"
+                    className="block max-w-full truncate text-left hover:text-brand-700 hover:underline"
+                    title={`${k.kpiName} - open the full definition`}
+                    onClick={() => setViewing(k)}
+                  >
+                    {k.kpiName}
+                  </button>
+                  {k.description && (
+                    <div className="truncate text-[11px] text-slate-400" title={k.description}>{k.description}</div>
+                  )}
+                </td>
+                {exceptionFilter && (
+                  <td className="table-td text-[11.5px] max-w-[260px]">
+                    <ExceptionDetail row={exceptionById.get(k.id)} type={exceptionFilter} month={month} />
+                  </td>
+                )}
                 <td className="table-td text-xs whitespace-nowrap">
                   {k.strategicPillar ? (
                     <span className={`badge ${PILLAR_STYLE[k.strategicPillar] ?? 'bg-slate-100 text-slate-600'}`}>{pillarLabel(k.strategicPillar)}</span>
@@ -708,7 +830,14 @@ export default function KpisTab() {
                     <span className="text-slate-400">Not classified</span>
                   )}
                 </td>
-                <td className="table-td">{k.varianceIndicator === 'U' ? '↑U' : '↓D'}</td>
+                <td className="table-td text-xs whitespace-nowrap" title={`Stored as ${k.varianceIndicator}`}>
+                  {k.varianceIndicator === 'U' ? '↑' : '↓'} {directionOf(k)}
+                </td>
+                <td className="table-td text-xs max-w-[200px]">
+                  <span className="truncate block" title={k.calculationMethod || undefined}>
+                    {k.calculationMethod || <span className="text-slate-400">—</span>}
+                  </span>
+                </td>
                 <td className="table-td text-xs max-w-[190px]">
                   {/* The library states many targets as prose; show it as written. */}
                   <span className="truncate block" title={k.targetText || undefined}>
@@ -717,7 +846,9 @@ export default function KpisTab() {
                 </td>
                 <td className="table-td">{fmt(k.defaultThreshold)}</td>
                 <td className="table-td">{fmt(k.defaultWeight)}</td>
-                <td className="table-td text-xs">{k.frequency}</td>
+                <td className="table-td text-xs" title={k.frequency && k.frequency !== freqOf(k) ? `Stored as: ${k.frequency}` : undefined}>
+                  {freqOf(k)}
+                </td>
                 <td className="table-td text-xs">{MATRIX_LABEL[k.matrixType] ?? k.matrixType}</td>
                 <td className="table-td text-xs max-w-[190px]">
                   {/* Resolved departments; the wording as written is in the tooltip. */}
@@ -746,8 +877,7 @@ export default function KpisTab() {
                     {k.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
-                {(canApprove || canPropose || canReviewEdits) && (
-                  <td className="table-td">
+                <td className="table-td">
                     <span
                       className={`badge ${
                         k.approvalStatus === 'APPROVED'
@@ -768,7 +898,6 @@ export default function KpisTab() {
                       <span className="badge bg-amber-100 text-amber-700 ml-1.5">Pending Compliance Review</span>
                     )}
                   </td>
-                )}
                 {(canApprove || canReviewEdits) && (
                   <td className="table-td whitespace-nowrap">
                     {k.approvalStatus === 'PENDING' && canApprove && (
@@ -836,6 +965,17 @@ export default function KpisTab() {
           </tbody>
         </table>
       </div>
+
+      {viewing && (
+        <KpiDefinitionDialog
+          k={viewing}
+          check={exceptionById.get(viewing.id)}
+          checksLoaded={!!exceptions}
+          deptName={deptName}
+          month={month}
+          onClose={() => setViewing(null)}
+        />
+      )}
 
       {deleting && (
         <div
@@ -950,6 +1090,145 @@ export default function KpisTab() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** What one library check found on one KPI, in a sentence. */
+function exceptionText(row: KpiExceptionRow, type: KpiExceptionType, month: string): string {
+  switch (type) {
+    case 'UNCLASSIFIED':
+      return 'No strategic pillar yet';
+    case 'MISSING_FIELDS':
+      return `Missing: ${row.missingFields.join(', ')}`;
+    case 'NOT_ASSIGNED':
+      return `Nobody holds it in ${month}`;
+    case 'POTENTIAL_DUPLICATE':
+      return `Same name as ${row.duplicates
+        .map((d) => `${d.kpiCode}${d.departmentNames.length ? ` (${d.departmentNames.join(', ')})` : ''}`)
+        .join(', ')}`;
+    case 'INVALID_TARGET':
+      return row.targetIssues.join('; ');
+    default:
+      return '';
+  }
+}
+
+function ExceptionDetail({ row, type, month }: { row?: KpiExceptionRow; type: KpiExceptionType; month: string }) {
+  if (!row || !row.exceptions.includes(type)) return null;
+  const text = exceptionText(row, type, month);
+  return (
+    <span className="block truncate text-amber-700" title={text}>
+      {text}
+    </span>
+  );
+}
+
+/**
+ * Everything the library holds about one KPI, read-only. Fields the system
+ * does not record per KPI are named as such rather than shown empty.
+ */
+function KpiDefinitionDialog({
+  k,
+  check,
+  checksLoaded,
+  deptName,
+  month,
+  onClose,
+}: {
+  k: any;
+  check?: KpiExceptionRow;
+  checksLoaded: boolean;
+  deptName: Map<string, string>;
+  month: string;
+  onClose: () => void;
+}) {
+  const none = <span className="text-slate-400">Not recorded</span>;
+  const depts = (k.departmentIds ?? []).map((id: string) => deptName.get(id) ?? '?').join(', ');
+  const freq = freqOf(k);
+  const holders: any[] = k.holders ?? [];
+  const fields: [string, React.ReactNode][] = [
+    ['KPI code', <span key="c" className="font-mono">{k.kpiCode}</span>],
+    ['Name', k.kpiName],
+    ['Description', k.description || none],
+    ['Department', depts ? <>{depts}{k.departmentSource === 'holders' && <span className="text-slate-400"> (by holders)</span>}</> : none],
+    ['Owner as written', k.responsibleDepartmentText || none],
+    ['Strategic pillar', k.strategicPillar ? pillarLabel(k.strategicPillar) : <span className="text-amber-700">Not classified</span>],
+    ['Calculation method', k.calculationMethod || none],
+    [
+      'Target',
+      k.defaultTarget != null || k.targetText ? (
+        <>
+          {k.defaultTarget != null ? fmt(k.defaultTarget) : <span className="text-slate-400">No number</span>}
+          {k.targetText && <span className="text-slate-500"> · as written: {k.targetText}</span>}
+        </>
+      ) : (
+        none
+      ),
+    ],
+    ['Threshold', k.defaultThreshold != null ? fmt(k.defaultThreshold) : none],
+    ['Default weight', k.defaultWeight != null ? `${fmt(k.defaultWeight)}%` : none],
+    ['Matrix / unit', MATRIX_LABEL[k.matrixType] ?? k.matrixType],
+    ['Direction', directionOf(k)],
+    ['Frequency', <>{freq || none}{k.frequency && k.frequency !== freq && <span className="text-slate-400"> (stored as &quot;{k.frequency}&quot;)</span>}</>],
+    ['Form of submission', k.formOfSubmission || none],
+    ['Status', k.isActive ? 'Active' : 'Inactive'],
+    [
+      'Approval',
+      <>
+        {k.approvalStatus === 'PENDING' ? 'Awaiting approval' : k.approvalStatus === 'REJECTED' ? 'Rejected' : 'Approved'}
+        {k.approvalStatus === 'REJECTED' && k.rejectionReason && <span className="text-slate-500"> - {k.rejectionReason}</span>}
+        {k.pendingEditRequestId && <span className="text-amber-700"> · edit pending Compliance review</span>}
+      </>,
+    ],
+    [`Held in ${month}`, holders.length ? `${holders.length} ${holders.length === 1 ? 'person' : 'people'}` : <span className="text-slate-400">Nobody</span>],
+  ];
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
+      <div className="card w-full sm:max-w-2xl p-5 rounded-b-none sm:rounded-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-mono text-[11px] text-slate-400">{k.kpiCode}</div>
+            <h3 className="font-bold text-slate-800">{k.kpiName}</h3>
+          </div>
+          <button type="button" className="text-slate-400 hover:text-slate-600 px-1 text-lg leading-none" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <dl className="mt-3 grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
+          {fields.map(([label, value]) => (
+            <Fragment key={label}>
+              <dt className="text-slate-500">{label}</dt>
+              <dd className="text-slate-800 break-words">{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
+        <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px]">
+          <div className="font-semibold text-slate-700">Library checks · {month}</div>
+          {!checksLoaded ? (
+            <div className="text-slate-400">Checks are not available right now.</div>
+          ) : !(k.isActive && k.approvalStatus !== 'REJECTED') ? (
+            <div className="text-slate-500">Checks cover active KPIs that are not rejected.</div>
+          ) : check ? (
+            <ul className="mt-1 list-disc pl-4 text-amber-800">
+              {check.exceptions.map((t) => (
+                <li key={t}>
+                  <b>{EXCEPTION_CHIPS.find((c) => c.type === t)?.label}:</b> {exceptionText(check, t, month)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-emerald-700">No check flags this KPI.</div>
+          )}
+        </div>
+        <p className="mt-3 text-[11.5px] text-slate-400">
+          Data source, baseline, per-KPI evidence, effective period and version history are not recorded per KPI.
+          Evidence is mandatory for every KPI when results are submitted. This view only reads the library.
+        </p>
+        <div className="flex justify-end mt-3">
+          <button type="button" className="btn-secondary" onClick={onClose}>Close</button>
+        </div>
+      </div>
     </div>
   );
 }

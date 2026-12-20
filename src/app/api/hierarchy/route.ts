@@ -4,6 +4,8 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { validateManagerAssignment, buildChildrenMap, getDescendants } from '@/lib/hierarchy';
 import { logAudit } from '@/lib/audit';
+import { quarterKey } from '@/lib/companies';
+import { profilesForQuarter } from '@/lib/performanceProfiles';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,9 +40,17 @@ export const GET = wrap(async (req: NextRequest) => {
   const headIds = new Set(departments.map((d) => d.departmentManagerEmployeeId).filter((x): x is string => !!x));
   const visible = scoped ? employees.filter((e) => e.departmentId && managed.has(e.departmentId)) : employees;
 
+  // Shown alongside the tree, never used to decide anything here: the
+  // Performance Profile in force this quarter (absent = not set).
+  const quarter = quarterKey(new Date());
+  const profiles = await profilesForQuarter(quarter, visible.map((e) => e.id));
+  const crossDepartment = (e: (typeof employees)[number]) =>
+    e.directManagerEmployeeId ? byEmployeeId.get(e.directManagerEmployeeId)?.departmentId !== e.departmentId : false;
+
   return NextResponse.json({
     scope: scoped ? 'DEPARTMENT' : 'ALL',
     managedDepartmentIds: scoped ? ctx.managedDepartmentIds : null,
+    quarter,
     employees: visible.map((e) => ({
       id: e.id,
       employeeId: e.employeeId,
@@ -49,14 +59,19 @@ export const GET = wrap(async (req: NextRequest) => {
       position: e.position,
       departmentId: e.departmentId,
       departmentName: e.department?.name ?? null,
+      // The head of the employee's department (who approves the department stage).
+      departmentManagerEmployeeId: e.department?.departmentManagerEmployeeId ?? null,
+      departmentManagerName: e.department?.departmentManagerEmployeeId
+        ? byEmployeeId.get(e.department.departmentManagerEmployeeId)?.fullName ?? null
+        : null,
+      isDepartmentManager: headIds.has(e.employeeId),
+      profile: profiles.get(e.id) ?? null,
       directManagerEmployeeId: e.directManagerEmployeeId,
       // Compared live against the manager's current department rather than
       // trusted from the stored flag: either side can be moved afterwards
       // (Users tab, an import) without going back through this screen, which
       // left the badge showing on people whose manager shares their department.
-      crossDepartmentOverride: e.directManagerEmployeeId
-        ? byEmployeeId.get(e.directManagerEmployeeId)?.departmentId !== e.departmentId
-        : false,
+      crossDepartmentOverride: crossDepartment(e),
       isActive: e.isActive,
       canEdit:
         fullManage ||
@@ -72,6 +87,11 @@ export const GET = wrap(async (req: NextRequest) => {
       departmentsWithoutManager: departments
         .filter((d) => !d.departmentManagerEmployeeId && (!scoped || managed.has(d.id)))
         .map((d) => ({ id: d.id, name: d.name })),
+      // Reporting lines that cross into another department (allowed with the
+      // override, listed so they can be checked).
+      crossDepartmentReporting: visible
+        .filter((e) => e.isActive && crossDepartment(e))
+        .map((e) => ({ employeeId: e.employeeId, fullName: e.fullName })),
     },
     canManage: fullManage || scoped,
   });

@@ -1,100 +1,117 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
-import { computePerformance } from '@/lib/performance';
-import { currentCompanyMap } from '@/lib/companyQueries';
-import { monthsOfQuarter, quarterResult, ratio } from '@/lib/finance';
+import { buildScorecards, scorecardScopeIds, rosterRow, scorecardDetail, type EmployeeScorecard } from '@/lib/scorecardData';
+import { monthsOfQuarter } from '@/lib/finance';
+import { BASELINE_SETTINGS, QUARTER_RE, currentQuarter, previousQuarter } from '@/lib/scorecardPolicy';
+import { loadSettingRows, settingsForQuarter } from '@/lib/performanceProfiles';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * Quarterly scorecard: three separate percentages and never a combined score.
- *   Sales / EBITDA - the brand of the employee's department for that quarter, from PUBLISHED
- *                    months only. Only percentages leave this route, never an
- *                    amount, whoever asks.
- *   KPI            - the existing approved monthly scores, averaged.
- * Who can be looked at is exactly who computePerformance already shows the
- * caller: themselves, their direct reports, their departments (or everyone).
+ * Department-first quarterly Scorecard.
+ *   ?quarter=2027-Q1                       directory / roster / own view, by scope
+ *   ?quarter=..&departmentId=ID|none       one department's roster
+ *   ?quarter=..&employeeId=EMP             one person's scorecard
+ * Scope is unchanged from before: the caller, their direct reports, the
+ * departments they run, or every department with dashboards.view_all. Only
+ * achievement percentages leave this route - never financial amounts, never
+ * any tier / reward / incentive value (those live in Rewards & Tiers).
  */
 export const GET = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
   const sp = req.nextUrl.searchParams;
-  const year = Number(sp.get('year')) || new Date().getFullYear();
-  const q = Number(sp.get('quarter')) || Math.ceil((new Date().getMonth() + 1) / 3);
-  if (q < 1 || q > 4) throw new ApiError(400, 'Quarter must be 1-4.');
-  const quarter = `${year}-Q${q}`;
+  // Old links used ?year=&quarter=N.
+  let quarter = sp.get('quarter') || currentQuarter();
+  if (/^[1-4]$/.test(quarter)) quarter = `${sp.get('year') || new Date().getFullYear()}-Q${quarter}`;
+  if (!QUARTER_RE.test(quarter)) throw new ApiError(400, 'Quarter must look like 2027-Q1.');
   const months = monthsOfQuarter(quarter);
 
-  const perf = await computePerformance(ctx, months[0], months[2]);
-  const people = new Map<string, any>();
-  if (perf.me) people.set(perf.me.profileId, perf.me);
-  for (const m of perf.team?.members ?? []) people.set(m.profileId, m);
-  for (const d of perf.departments) for (const m of d.members) people.set(m.profileId, m);
-  const list = [...people.values()];
+  const ids = await scorecardScopeIds(ctx);
+  const cards = await buildScorecards(ids, quarter);
+  const meId = ctx.profile?.id ?? null;
+  const others = cards.filter((c) => c.profileId !== meId);
 
-  const wantedId = sp.get('employeeId');
-  const selected = (wantedId && list.find((p) => p.employeeId === wantedId)) || perf.me || list[0] || null;
-  if (wantedId && !list.find((p) => p.employeeId === wantedId)) {
-    throw new ApiError(403, 'You cannot view that employee\'s scorecard.');
+  const deptKey = (c: EmployeeScorecard) => c.departmentId ?? 'none';
+  const deptMap = new Map<string, { id: string; name: string; rows: EmployeeScorecard[] }>();
+  for (const c of cards) {
+    const k = deptKey(c);
+    const d = deptMap.get(k) ?? { id: k, name: c.departmentName ?? 'No department', rows: [] };
+    d.rows.push(c);
+    deptMap.set(k, d);
+  }
+  const departments = [...deptMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  const settings = settingsForQuarter(await loadSettingRows(), quarter);
+  const base = {
+    quarter,
+    months,
+    previousQuarter: previousQuarter(quarter),
+    settings,
+    baseline: BASELINE_SETTINGS,
+    selfEmployeeId: ctx.profile?.employeeId ?? null,
+    multiDepartment: departments.length > 1,
+    canListDepartment: others.length > 0,
+  };
+
+  const employeeView = async (c: EmployeeScorecard) => {
+    const pq = previousQuarter(quarter);
+    const [prev] = await buildScorecards([c.profileId], pq);
+    return NextResponse.json({
+      ...base,
+      mode: 'EMPLOYEE',
+      department: { id: deptKey(c), name: c.departmentName ?? 'No department' },
+      employee: scorecardDetail(c),
+      previous: prev
+        ? { quarter: pq, total: prev.result.total, totalState: prev.result.totalState, kpi: prev.result.components[0].achievement }
+        : null,
+    });
+  };
+
+  const wantedEmp = sp.get('employeeId');
+  if (wantedEmp) {
+    const c = cards.find((x) => x.employeeId === wantedEmp);
+    if (!c) throw new ApiError(403, "You cannot view that employee's scorecard.");
+    return employeeView(c);
   }
 
-  // Brand of every listed person for this quarter: their department's brand
-  // (history rows, latest <= quarter).
-  const ids = list.map((p) => p.profileId);
-  const brandOf = ids.length ? await currentCompanyMap(quarter, ids) : new Map<string, { companyId: string }>();
-  const companies = await db.company.findMany();
-  const cById = new Map(companies.map((c) => [c.id, c]));
-  const companyOf = (profileId: string) => {
-    const link = brandOf.get(profileId);
-    return link ? cById.get(link.companyId) ?? null : null;
-  };
+  const wantedDept = sp.get('departmentId');
+  const onlyDept = departments.length === 1 ? departments[0] : null;
+  if (wantedDept || (others.length > 0 && onlyDept)) {
+    const d = wantedDept ? deptMap.get(wantedDept) : onlyDept;
+    if (!d) throw new ApiError(403, 'You cannot view that department.');
+    return NextResponse.json({
+      ...base,
+      mode: 'ROSTER',
+      department: { id: d.id, name: d.name },
+      rows: d.rows.map(rosterRow).sort((a, b) => a.name.localeCompare(b.name)),
+    });
+  }
 
-  const fin = await db.companyFinance.findMany({ where: { month: { in: months }, status: 'PUBLISHED' } });
-  const financeFor = (companyId: string | null) => {
-    if (!companyId) return null;
-    const rows = fin.filter((r) => r.companyId === companyId);
-    return {
-      ...quarterResult(rows, quarter),
-      // Monthly percentages only - no amounts.
-      monthly: months.map((m) => {
-        const r = rows.find((x) => x.month === m);
-        return { month: m, published: !!r, salesPct: r ? ratio(r.salesActual, r.salesTarget) : null, ebitdaPct: r ? ratio(r.ebitdaActual, r.ebitdaTarget) : null };
-      }),
-    };
-  };
-
-  const kpiOf = (p: any) => {
-    const applicable = p.monthly.filter((c: any) => (c.due ?? 0) > 0);
-    const partial = p.average != null && (p.monthsPending > 0 || p.monthsCounted < applicable.length);
-    return {
-      score: p.average,
-      status: p.average == null ? 'NO_APPROVED_SCORE' : partial ? 'PROVISIONAL' : 'COMPLETE',
-      approvedMonths: p.monthsCounted,
-      applicableMonths: applicable.length,
-      monthly: p.monthly.map((c: any) => ({ month: c.month, state: c.state, score: c.score, due: c.due ?? 0 })),
-    };
-  };
-
-  const view = (p: any) => {
-    const c = companyOf(p.profileId);
-    const f = financeFor(c?.id ?? null);
-    return {
-      employeeId: p.employeeId, name: p.name, position: p.position, department: p.departmentName,
-      company: c ? { id: c.id, code: c.code, name: c.name } : null,
-      finance: f,
-      kpi: kpiOf(p),
-    };
-  };
+  if (others.length === 0) {
+    const own = cards[0];
+    if (!own) return NextResponse.json({ ...base, mode: 'NONE' });
+    return employeeView(own);
+  }
 
   return NextResponse.json({
-    year, quarter: q, quarterKey: quarter, months,
-    selected: selected ? view(selected) : null,
-    employees: list
-      .map((p) => {
-        const v = view(p);
-        return { employeeId: v.employeeId, name: v.name, department: v.department, company: v.company, salesPct: v.finance?.salesPct ?? null, ebitdaPct: v.finance?.ebitdaPct ?? null, financeState: v.finance?.state ?? null, kpiScore: v.kpi.score, kpiStatus: v.kpi.status };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    canPickEmployee: list.length > 1,
+    ...base,
+    mode: 'DIRECTORY',
+    departments: departments.map((d) => ({
+      id: d.id,
+      name: d.name,
+      employees: d.rows.length,
+      profiles: {
+        FINANCIAL_KPI: d.rows.filter((r) => r.profile?.code === 'FINANCIAL_KPI').length,
+        KPI_ONLY: d.rows.filter((r) => r.profile?.code === 'KPI_ONLY').length,
+        NOT_SET: d.rows.filter((r) => !r.profile).length,
+      },
+      totals: {
+        final: d.rows.filter((r) => r.result.totalState === 'FINAL').length,
+        provisional: d.rows.filter((r) => r.result.totalState === 'PROVISIONAL').length,
+        unavailable: d.rows.filter((r) => r.result.totalState === 'UNAVAILABLE' || r.result.totalState === 'PROFILE_NOT_SET').length,
+      },
+      kpiApproved: d.rows.filter((r) => r.result.components[0].achievement !== null).length,
+      brands: [...new Set(d.rows.map((r) => r.company?.name).filter(Boolean))],
+    })),
   });
 });

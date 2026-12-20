@@ -6,6 +6,16 @@ import { useApp } from '@/components/AppContext';
 import { api, fmt, monthKeyNow } from '@/lib/clientApi';
 import VacationPlanner from '@/components/VacationPlanner';
 import { AllRemindersDialog, DepartmentReminderDialog, fmtWhen } from '@/components/ReminderDialogs';
+import KpiResultsReport, { filtersFromSearch, type ReportFilters, type ReportKind } from '@/components/KpiResultsReport';
+import SubmissionLifecycle from '@/components/SubmissionLifecycle';
+
+/** The Submissions page's views: the monthly board and the two read-only KPI reports. */
+type BoardView = 'board' | ReportKind;
+const VIEW_TABS: [BoardView, string][] = [
+  ['board', 'Monthly submissions'],
+  ['failed', 'Failed KPIs'],
+  ['achievers', '100%+ Achievers'],
+];
 
 const PERF_BADGE: Record<string, string> = {
   TARGET_ACHIEVED: 'bg-emerald-100 text-emerald-700',
@@ -113,12 +123,27 @@ export default function SubmissionsBoard() {
   const [reminderDept, setReminderDept] = useState<string | null>(null);
   const [reminderAll, setReminderAll] = useState(false);
   const [reminderMsg, setReminderMsg] = useState('');
+  // Which view is open, and the filters a report opens with (from a link such
+  // as /?view=failed&employeeId=X&from=2026-10&to=2026-12, or the current month).
+  const [view, setView] = useState<BoardView>('board');
+  const [reportInitial, setReportInitial] = useState<ReportFilters | null>(null);
+  const [reportKey, setReportKey] = useState(0);
+  const monthRef = useRef(month);
+  monthRef.current = month;
 
   // Read straight from the URL rather than useSearchParams, which would force a
   // Suspense boundary around this client page purely for two optional params.
   useEffect(() => {
     const read = () => {
       const p = new URLSearchParams(window.location.search);
+      const v = p.get('view');
+      if (v === 'failed' || v === 'achievers') {
+        setReportInitial(filtersFromSearch(p, p.get('month') || monthRef.current));
+        setReportKey((k) => k + 1);
+        setView(v);
+      } else {
+        setView('board');
+      }
       const m = p.get('month');
       const emp = p.get('employee');
       // ?q= fills the top search box - the KPI Library links here with a KPI
@@ -205,9 +230,51 @@ export default function SubmissionsBoard() {
   useEffect(() => { setPage(1); }, [month, q, deptTab, statusFilter, perfFilter]);
 
   useEffect(() => {
+    // The reports load their own data; the board catches up when it is shown again.
+    if (view !== 'board') return;
     const t = setTimeout(load, q ? 300 : 0);
     return () => clearTimeout(t);
-  }, [load, refreshKey]);
+  }, [load, refreshKey, view]);
+
+  /** Switches between the board and the reports, keeping the address bar a usable link. */
+  const openView = (next: BoardView) => {
+    if (next === view) return;
+    if (next === 'board') {
+      setView('board');
+      try {
+        window.history.replaceState(window.history.state, '', window.location.pathname);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    // From the board a report opens on the month and department in view; moving
+    // between the two reports keeps the filters already chosen there.
+    if (view === 'board') {
+      setReportInitial(filtersFromSearch(new URLSearchParams(), month, deptTab));
+      setReportKey((k) => k + 1);
+    }
+    setView(next);
+  };
+
+  /** A report row's "Open": that employee's month on the board, card opened. */
+  const openRecord = (row: any) => {
+    setView('board');
+    setListAll(false);
+    setDeptTab('');
+    setStatusFilter('');
+    setPerfFilter('');
+    setMonth(row.month);
+    setQ(row.employee.employeeId);
+    focusHandled.current = false;
+    setFocusId(row.employee.profileId);
+    try {
+      const p = new URLSearchParams({ month: row.month, employee: row.employee.profileId, q: row.employee.employeeId });
+      window.history.pushState(window.history.state, '', `${window.location.pathname}?${p}`);
+    } catch {
+      /* ignore */
+    }
+  };
 
   // Once the month's data is on screen, open the card the notification pointed
   // at and bring it into view. Runs once per load so a later refresh does not
@@ -245,6 +312,38 @@ export default function SubmissionsBoard() {
 
   return (
     <div>
+      {/* View switcher: the monthly board, and the two read-only KPI reports. */}
+      <div className="flex flex-wrap items-center gap-1 mb-3" role="tablist" aria-label="Submissions views">
+        {VIEW_TABS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={view === key}
+            onClick={() => openView(key)}
+            className={`rounded-full px-3 py-1 text-[12px] font-medium border transition-colors ${
+              view === key
+                ? 'bg-brand-600 border-brand-600 text-white'
+                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view !== 'board' && reportInitial && (
+        <KpiResultsReport
+          key={reportKey}
+          kind={view}
+          initial={reportInitial}
+          topbarMonth={month}
+          onOpenRecord={openRecord}
+        />
+      )}
+
+      {view === 'board' && (
+      <>
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <h2 className="text-[15px] sm:text-lg font-bold text-slate-800">{month}</h2>
         {data?.period ? (
@@ -500,6 +599,8 @@ export default function SubmissionsBoard() {
           </div>
         </div>
       )}
+      </>
+      )}
     </div>
   );
 }
@@ -525,16 +626,21 @@ function DepartmentOverview({
 }) {
   const sum = (k: string) => tabs.reduce((s, t) => s + (t.people?.[k] ?? 0), 0);
   const anyPending = tabs.some((t) => t.id && (t.people?.notSubmitted ?? 0) + (t.people?.returned ?? 0) > 0);
+  const eligible = sum('people');
+  const rate = (n: number) => (eligible === 0 ? '—' : `${fmt((n / eligible) * 100, 1)}%`);
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
         <span>
-          <b className="text-slate-700">{tabs.length}</b> departments · <b className="text-slate-700">{sum('people')}</b> employees
+          <b className="text-slate-700">{tabs.length}</b> departments ·{' '}
+          <b className="text-slate-700" title="Employees with at least one KPI due this month">{eligible}</b> eligible employees
         </span>
         <span className="text-emerald-700">{sum('approved')} approved</span>
         <span className="text-indigo-700">{sum('awaiting')} awaiting approval</span>
         <span className="text-red-700">{sum('returned')} returned</span>
         <span className="text-slate-500">{sum('notSubmitted')} not submitted</span>
+        <span title="Submitted ÷ eligible employees">Completion {rate(sum('submitted'))}</span>
+        <span title="Fully approved ÷ eligible employees">Approval coverage {rate(sum('approved'))}</span>
         <div className="flex-1" />
         {canSendReminders && (
           <button
@@ -596,8 +702,9 @@ function DepartmentCard({ t, onOpen, onRemind }: { t: any; onOpen: () => void; o
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="font-semibold text-slate-800 truncate" title={t.name}>{t.name}</div>
-          <div className="text-[12px] text-slate-500">
-            {k.people || t.employees} employee{(k.people || t.employees) === 1 ? '' : 's'}
+          <div className="text-[12px] text-slate-500" title="Eligible: employees with at least one KPI due this month">
+            {k.people} eligible employee{k.people === 1 ? '' : 's'}
+            {t.employees !== k.people && <span className="text-slate-400"> · {t.employees} listed</span>}
           </div>
         </div>
         <span className="text-slate-300 text-lg leading-none">›</span>
@@ -619,6 +726,42 @@ function DepartmentCard({ t, onOpen, onRemind }: { t: any; onOpen: () => void; o
             <div className="text-[9.5px] leading-tight text-slate-400">{label}</div>
           </div>
         ))}
+      </div>
+
+      <div className="mt-2 grid grid-cols-3 gap-1 rounded-md bg-slate-50 px-1 py-1.5 text-center">
+        <div title="Submitted ÷ eligible employees">
+          <div className="text-[13px] font-semibold tabular-nums text-slate-700">
+            {k.completionRate === null || k.completionRate === undefined ? '—' : `${fmt(k.completionRate, 1)}%`}
+          </div>
+          <div className="text-[9.5px] leading-tight text-slate-400">Completion</div>
+        </div>
+        <div title="Fully approved ÷ eligible employees">
+          <div className="text-[13px] font-semibold tabular-nums text-slate-700">
+            {k.approvalCoverage === null || k.approvalCoverage === undefined ? '—' : `${fmt(k.approvalCoverage, 1)}%`}
+          </div>
+          <div className="text-[9.5px] leading-tight text-slate-400">Approval coverage</div>
+        </div>
+        <div
+          title={
+            k.score === null || k.score === undefined
+              ? 'No employee in this department is fully approved for this month yet'
+              : k.scoreProvisional
+                ? `Mean monthly score of the ${k.approved} fully approved employee${k.approved === 1 ? '' : 's'} - provisional until all ${k.people} eligible are approved`
+                : `Mean monthly score of all ${k.people} eligible employees (all approved)`
+          }
+        >
+          <div className="text-[13px] font-semibold tabular-nums text-brand-700">
+            {k.score === null || k.score === undefined ? '—' : `${fmt(k.score, 1)}%`}
+          </div>
+          <div className="text-[9.5px] leading-tight text-slate-400">
+            Dept KPI score
+            {k.score !== null && k.score !== undefined && (
+              <span className={k.scoreProvisional ? 'text-amber-600' : 'text-emerald-600'}>
+                {k.scoreProvisional ? ' · provisional' : ' · final'}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {onRemind && (
@@ -1393,13 +1536,19 @@ function EmployeeCard({
               {vacationButton}
               {removeButton}
             </div>
-            {emp.approval && (
-              <div className="text-[11px] text-slate-400 mt-1.5">
-                Submitted {new Date(emp.approval.submittedAt).toLocaleDateString()}
-                {emp.approval.lineManagerAt && ` · line manager ${new Date(emp.approval.lineManagerAt).toLocaleDateString()}`}
-                {emp.approval.departmentManagerAt && ` · dept manager ${new Date(emp.approval.departmentManagerAt).toLocaleDateString()}`}
-                {emp.approval.complianceAt && ` · compliance ${new Date(emp.approval.complianceAt).toLocaleDateString()}`}
-              </div>
+            {/* Employee -> line manager -> department manager -> compliance, with
+                who, when, how long and any stage deadline (display only). */}
+            {emp.workflow && !emp.onVacation ? (
+              <SubmissionLifecycle workflow={emp.workflow} />
+            ) : (
+              emp.approval && (
+                <div className="text-[11px] text-slate-400 mt-1.5">
+                  Submitted {new Date(emp.approval.submittedAt).toLocaleDateString()}
+                  {emp.approval.lineManagerAt && ` · line manager ${new Date(emp.approval.lineManagerAt).toLocaleDateString()}`}
+                  {emp.approval.departmentManagerAt && ` · dept manager ${new Date(emp.approval.departmentManagerAt).toLocaleDateString()}`}
+                  {emp.approval.complianceAt && ` · compliance ${new Date(emp.approval.complianceAt).toLocaleDateString()}`}
+                </div>
+              )
             )}
             {msg && (
               <div className={`text-xs mt-1.5 ${msg.kind === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>{msg.text}</div>
@@ -2034,10 +2183,11 @@ function RowDetails({
 function friendlyStatus(row: any): { label: string; cls: string } {
   const sub = row.submission;
   if (!sub || sub.submissionStatus === 'DRAFT') return { label: 'Draft', cls: 'bg-slate-100 text-slate-600' };
+  // Approved first: reopening a locked period marks approved results REOPENED.
+  if (sub.stage === 'APPROVED') return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' };
   if (sub.submissionStatus === 'REJECTED' || sub.submissionStatus === 'REOPENED') {
     return { label: 'Returned for revision', cls: 'bg-red-100 text-red-700' };
   }
-  if (sub.stage === 'APPROVED') return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' };
   if (sub.stage === 'PENDING_LINE_MANAGER') return { label: 'Submitted', cls: 'bg-brand-100 text-brand-700' };
   return { label: 'Pending approval', cls: 'bg-indigo-100 text-indigo-700' };
 }

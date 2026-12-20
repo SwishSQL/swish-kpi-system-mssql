@@ -70,57 +70,11 @@ const byScoreDesc = (a: Member, b: Member) =>
   (b.average ?? -1) - (a.average ?? -1) || a.name.localeCompare(b.name);
 
 /**
- * computePerformance(ctx, from, to)  (served by GET /api/performance)
- *
- * Average score over a range of months, for the caller and for whoever they
- * look after:
- *  - everyone: their own score
- *  - a line manager: the people who report straight to them
- *  - a department head: everyone in the departments they run
- *  - company-wide viewers (dashboards.view_all): every department
- *
- * A person's average is the mean of their approved monthly final scores in the
- * range; a department's is the mean of its people's averages. Months still in
- * review are shown but never counted, so a number only moves once it is final.
- * This reads nothing the caller could not already see on Submissions - it only
- * summarises it - and needs no schema change.
+ * Monthly cells and averages for a list of employees over some months - the
+ * same reading computePerformance does, for callers that decide the scope
+ * themselves (Scorecard, Rewards & Tiers). Read-only.
  */
-export async function computePerformance(ctx: Ctx, from: string, to: string) {
-  if (!MONTH_RE.test(from) || !MONTH_RE.test(to)) throw new ApiError(400, 'from and to must be months like 2026-03.');
-  if (from > to) throw new ApiError(400, 'The first month must not come after the last month.');
-  const months = monthRange(from, to);
-  if (months.length > MAX_MONTHS) throw new ApiError(400, `Pick at most ${MAX_MONTHS} months at a time.`);
-
-  const me = ctx.profile;
-  const seeAllDepartments = ctx.perms.has('dashboards.view_all');
-
-  // ---- who is in view -------------------------------------------------------
-  const reports = me
-    ? await db.employeeProfile.findMany({
-        where: { directManagerEmployeeId: me.employeeId, isActive: true },
-        select: { id: true },
-      })
-    : [];
-  const reportIds = new Set(reports.map((r) => r.id));
-
-  const departmentRows = await db.department.findMany({
-    where: seeAllDepartments
-      ? { isActive: true }
-      : { id: { in: ctx.managedDepartmentIds.length ? ctx.managedDepartmentIds : ['-'] }, isActive: true },
-    select: { id: true, name: true },
-    orderBy: { name: 'asc' },
-  });
-  const deptEmployees = departmentRows.length
-    ? await db.employeeProfile.findMany({
-        where: { departmentId: { in: departmentRows.map((d) => d.id) }, isActive: true },
-        select: { id: true },
-      })
-    : [];
-
-  const scopeIds = new Set<string>([...reportIds, ...deptEmployees.map((e) => e.id)]);
-  if (me) scopeIds.add(me.id);
-  const ids = [...scopeIds];
-
+export async function buildMembers(ids: string[], months: string[]): Promise<Map<string, Member>> {
   const profiles = ids.length
     ? await db.employeeProfile.findMany({
         where: { id: { in: ids } },
@@ -208,6 +162,69 @@ export async function computePerformance(ctx: Ctx, from: string, to: string) {
       monthly,
     };
   };
+
+  const out = new Map<string, Member>();
+  for (const id of ids) {
+    const m = memberOf(id);
+    if (m) out.set(id, m);
+  }
+  return out;
+}
+
+/**
+ * computePerformance(ctx, from, to)  (served by GET /api/performance)
+ *
+ * Average score over a range of months, for the caller and for whoever they
+ * look after:
+ *  - everyone: their own score
+ *  - a line manager: the people who report straight to them
+ *  - a department head: everyone in the departments they run
+ *  - company-wide viewers (dashboards.view_all): every department
+ *
+ * A person's average is the mean of their approved monthly final scores in the
+ * range; a department's is the mean of its people's averages. Months still in
+ * review are shown but never counted, so a number only moves once it is final.
+ * This reads nothing the caller could not already see on Submissions - it only
+ * summarises it - and needs no schema change.
+ */
+export async function computePerformance(ctx: Ctx, from: string, to: string) {
+  if (!MONTH_RE.test(from) || !MONTH_RE.test(to)) throw new ApiError(400, 'from and to must be months like 2026-03.');
+  if (from > to) throw new ApiError(400, 'The first month must not come after the last month.');
+  const months = monthRange(from, to);
+  if (months.length > MAX_MONTHS) throw new ApiError(400, `Pick at most ${MAX_MONTHS} months at a time.`);
+
+  const me = ctx.profile;
+  const seeAllDepartments = ctx.perms.has('dashboards.view_all');
+
+  // ---- who is in view -------------------------------------------------------
+  const reports = me
+    ? await db.employeeProfile.findMany({
+        where: { directManagerEmployeeId: me.employeeId, isActive: true },
+        select: { id: true },
+      })
+    : [];
+  const reportIds = new Set(reports.map((r) => r.id));
+
+  const departmentRows = await db.department.findMany({
+    where: seeAllDepartments
+      ? { isActive: true }
+      : { id: { in: ctx.managedDepartmentIds.length ? ctx.managedDepartmentIds : ['-'] }, isActive: true },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  });
+  const deptEmployees = departmentRows.length
+    ? await db.employeeProfile.findMany({
+        where: { departmentId: { in: departmentRows.map((d) => d.id) }, isActive: true },
+        select: { id: true },
+      })
+    : [];
+
+  const scopeIds = new Set<string>([...reportIds, ...deptEmployees.map((e) => e.id)]);
+  if (me) scopeIds.add(me.id);
+  const ids = [...scopeIds];
+
+  const built = await buildMembers(ids, months);
+  const memberOf = (id: string): Member | null => built.get(id) ?? null;
 
   const mine = me ? memberOf(me.id) : null;
   const teamMembers = [...reportIds].map(memberOf).filter((x): x is Member => !!x).sort(byScoreDesc);

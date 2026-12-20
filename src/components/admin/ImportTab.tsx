@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import BulkUpdates from '@/components/admin/BulkUpdates';
+import ImportPrep from '@/components/admin/ImportPrep';
+import { importOutcome, type ImportOutcome } from '@/lib/importPrep';
 
 const TYPES = [
   ['skip', 'Skip this sheet'],
@@ -97,6 +99,7 @@ export default function ImportTab() {
   return (
     <div className="space-y-4">
       <BulkUpdates />
+      <ImportPrep />
       {/* Step 1: upload */}
       <div className="card p-4">
         <h3 className="text-sm font-bold text-slate-700 mb-2">Step 1 — Upload workbook</h3>
@@ -240,12 +243,13 @@ export default function ImportTab() {
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="font-semibold">{r.sheet}</span>
                 <span className="badge bg-slate-100 text-slate-600">{r.importType}</span>
-                <span className="text-emerald-600">{r.valid} imported</span>
+                <OutcomeBadge outcome={importOutcome({ status: 'COMPLETED', totalRows: r.total, validRows: r.valid, failedRows: r.failed })} />
+                <span className="text-emerald-600">{r.valid} of {r.total} imported</span>
                 {r.failed > 0 && <span className="text-red-600">{r.failed} failed</span>}
                 {r.errors.filter((e: any) => e.severity === 'warning').length > 0 && (
                   <span className="text-amber-600">{r.errors.filter((e: any) => e.severity === 'warning').length} warnings</span>
                 )}
-                <span className="text-xs text-slate-400">{JSON.stringify(r.summary)}</span>
+                <span className="text-xs text-slate-400">{summaryText(r.summary)}</span>
                 {r.errors.length > 0 && (
                   <button className="btn-secondary btn-xs" onClick={() => downloadErrors(r.sheet, r.errors)}>
                     ⬇ Error report
@@ -265,34 +269,90 @@ export default function ImportTab() {
 
       {/* Job history */}
       <div className="card p-4">
-        <h3 className="text-sm font-bold text-slate-700 mb-2">Import history</h3>
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+          <h3 className="text-sm font-bold text-slate-700">Import history</h3>
+          <span className="text-[11px] text-slate-400">Latest 50 · outcome read from the recorded row counts</span>
+        </div>
         {jobs.length === 0 && <div className="text-xs text-slate-400">No imports yet.</div>}
+        {jobs.length > 0 && (
+          <div className="flex flex-wrap gap-2 mb-2 text-[11px] text-slate-500">
+            {(['FULL', 'PARTIAL', 'FAILED', 'NOTHING', 'RUNNING'] as ImportOutcome[]).map((o) => {
+              const n = jobs.filter((j) => importOutcome(j) === o).length;
+              return n ? <span key={o} className="inline-flex items-center gap-1"><OutcomeBadge outcome={o} /> {n}</span> : null;
+            })}
+          </div>
+        )}
         <div className="table-scroll">
-          <table className="w-full min-w-[700px]">
-            <tbody>
-              {jobs.map((j) => (
-                <tr key={j.id} className="border-t border-slate-100 text-sm">
-                  <td className="table-td text-xs whitespace-nowrap">{new Date(j.createdAt).toLocaleString()}</td>
-                  <td className="table-td">{j.fileName} · <span className="text-slate-400">{j.sheet}</span></td>
-                  <td className="table-td"><span className="badge bg-slate-100 text-slate-600">{j.importType}</span></td>
-                  <td className="table-td">
-                    <span className={`badge ${j.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-700' : j.status === 'FAILED' ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-500'}`}>{j.status}</span>
-                  </td>
-                  <td className="table-td text-xs">{j.validRows}/{j.totalRows} ok · {j.failedRows} failed</td>
-                  <td className="table-td text-xs">{j.uploadedBy ?? '—'}</td>
-                  <td className="table-td">
-                    {Array.isArray(j.errorReport) && j.errorReport.length > 0 && (
-                      <button className="btn-secondary btn-xs" onClick={() => downloadErrors(j.sheet, j.errorReport)}>⬇ errors</button>
-                    )}
-                  </td>
+          <table className="w-full min-w-[860px]">
+            {jobs.length > 0 && (
+              <thead className="bg-slate-50">
+                <tr>
+                  <th className="table-th">When</th>
+                  <th className="table-th">File · sheet</th>
+                  <th className="table-th">Type</th>
+                  <th className="table-th">Outcome</th>
+                  <th className="table-th">Rows</th>
+                  <th className="table-th">Changes</th>
+                  <th className="table-th">By</th>
+                  <th className="table-th"></th>
                 </tr>
-              ))}
+              </thead>
+            )}
+            <tbody>
+              {jobs.map((j) => {
+                const report: any[] = Array.isArray(j.errorReport) ? j.errorReport : [];
+                const warnings = report.filter((e) => e?.severity === 'warning').length;
+                return (
+                  <tr key={j.id} className="border-t border-slate-100 text-sm">
+                    <td className="table-td text-xs whitespace-nowrap">{new Date(j.createdAt).toLocaleString()}</td>
+                    <td className="table-td">{j.fileName} · <span className="text-slate-400">{j.sheet}</span></td>
+                    <td className="table-td"><span className="badge bg-slate-100 text-slate-600">{j.importType}</span></td>
+                    <td className="table-td"><OutcomeBadge outcome={importOutcome(j)} title={`Recorded status: ${j.status}`} /></td>
+                    <td className="table-td text-xs whitespace-nowrap">
+                      <span className="text-emerald-700">{j.validRows}/{j.totalRows} imported</span>
+                      {j.failedRows > 0 && <span className="text-red-600"> · {j.failedRows} failed</span>}
+                      {warnings > 0 && <span className="text-amber-600"> · {warnings} warning(s)</span>}
+                    </td>
+                    <td className="table-td text-xs text-slate-500">{summaryText(j.summary) || '—'}</td>
+                    <td className="table-td text-xs">{j.uploadedBy ?? '—'}</td>
+                    <td className="table-td">
+                      {report.length > 0 && (
+                        <button className="btn-secondary btn-xs" onClick={() => downloadErrors(j.sheet, report)}>⬇ errors</button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
     </div>
   );
+}
+
+const OUTCOME: Record<ImportOutcome, { label: string; cls: string; help: string }> = {
+  FULL: { label: 'Full success', cls: 'bg-emerald-100 text-emerald-700', help: 'Every row imported, no row failed' },
+  PARTIAL: { label: 'Partial', cls: 'bg-amber-100 text-amber-700', help: 'Some rows imported; others failed or were skipped' },
+  FAILED: { label: 'Failed', cls: 'bg-red-100 text-red-700', help: 'Nothing imported: the sheet or every row failed' },
+  NOTHING: { label: 'Nothing imported', cls: 'bg-slate-100 text-slate-600', help: 'Every row was skipped (already there); nothing failed' },
+  RUNNING: { label: 'Not finished', cls: 'bg-slate-100 text-slate-500', help: 'Still running, or stopped before recording a result' },
+};
+
+function OutcomeBadge({ outcome, title }: { outcome: ImportOutcome; title?: string }) {
+  const o = OUTCOME[outcome];
+  return <span className={`badge ${o.cls}`} title={[o.help, title].filter(Boolean).join(' · ')}>{o.label}</span>;
+}
+
+/** {"usersCreated":3,"profilesOnly":0} -> "users created 3". Zero counts are left out. */
+function summaryText(summary: unknown): string {
+  let obj = summary;
+  if (typeof obj === 'string') { try { obj = JSON.parse(obj); } catch { return ''; } }
+  if (!obj || typeof obj !== 'object') return '';
+  return Object.entries(obj as Record<string, unknown>)
+    .filter(([, v]) => typeof v === 'number' && v !== 0)
+    .map(([k, v]) => `${k.replace(/([A-Z])/g, ' $1').toLowerCase()} ${v}`)
+    .join(' · ');
 }
 
 function guessClientMapping(defs: any[], headers: string[]): Record<string, string> {
