@@ -38,23 +38,23 @@ model User {
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
-  employeeProfile     EmployeeProfile?
-  sessions            Session[]
-  permissionOverrides UserPermissionOverride[]
-  submissionsMade     KpiSubmission[]          @relation("SubmittedBy")
-  attachmentsUploaded Attachment[]
-  approvalsSubmitted  SubmissionApproval[]     @relation("ApprovalSubmittedBy")
-  approvalsAsLineManager       SubmissionApproval[] @relation("ApprovalLineManager")
-  approvalsAsDepartmentManager SubmissionApproval[] @relation("ApprovalDepartmentManager")
-  approvalsAsCompliance        SubmissionApproval[] @relation("ApprovalCompliance")
-  approvalEvents      ApprovalEvent[]
-  auditLogs           AuditLog[]
-  notifications       Notification[]
-  importJobs          ImportJob[]
-  kpisProposed        Kpi[]
-  vacationsMarked     EmployeeVacation[]
-  editRequestsSubmitted EditRequest[] @relation("EditRequestedBy")
-  editRequestsReviewed  EditRequest[] @relation("EditReviewedBy")
+  employeeProfile              EmployeeProfile?
+  sessions                     Session[]
+  permissionOverrides          UserPermissionOverride[]
+  submissionsMade              KpiSubmission[]          @relation("SubmittedBy")
+  attachmentsUploaded          Attachment[]
+  approvalsSubmitted           SubmissionApproval[]     @relation("ApprovalSubmittedBy")
+  approvalsAsLineManager       SubmissionApproval[]     @relation("ApprovalLineManager")
+  approvalsAsDepartmentManager SubmissionApproval[]     @relation("ApprovalDepartmentManager")
+  approvalsAsCompliance        SubmissionApproval[]     @relation("ApprovalCompliance")
+  approvalEvents               ApprovalEvent[]
+  auditLogs                    AuditLog[]
+  notifications                Notification[]
+  importJobs                   ImportJob[]
+  kpisProposed                 Kpi[]
+  vacationsMarked              EmployeeVacation[]
+  editRequestsSubmitted        EditRequest[]            @relation("EditRequestedBy")
+  editRequestsReviewed         EditRequest[]            @relation("EditReviewedBy")
 
   @@index([email])
   @@index([isActive])
@@ -109,11 +109,11 @@ model UserPermissionOverride {
 }
 
 model Department {
-  id                          String  @id @default(cuid())
-  code                        String  @unique
-  name                        String  @unique
+  id                          String   @id @default(cuid())
+  code                        String   @unique
+  name                        String   @unique
   departmentManagerEmployeeId String?
-  isActive                    Boolean @default(true)
+  isActive                    Boolean  @default(true)
   createdAt                   DateTime @default(now())
   updatedAt                   DateTime @updatedAt
 
@@ -123,13 +123,13 @@ model Department {
 }
 
 model EmployeeProfile {
-  id                      String    @id @default(cuid())
-  userId                  String?   @unique
-  user                    User?     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  employeeId              String    @unique
+  id                      String            @id @default(cuid())
+  userId                  String?           @unique
+  user                    User?             @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  employeeId              String            @unique
   fullName                String
   departmentId            String?
-  department              Department? @relation(fields: [departmentId], references: [id])
+  department              Department?       @relation(fields: [departmentId], references: [id])
   position                String?
   perspective             String?
   dateOfHiring            DateTime?
@@ -137,15 +137,16 @@ model EmployeeProfile {
   // Self-referencing FK: SQL Server allows no referential action here at all.
   directManager           EmployeeProfile?  @relation("Reports", fields: [directManagerEmployeeId], references: [employeeId], onDelete: NoAction, onUpdate: NoAction)
   reports                 EmployeeProfile[] @relation("Reports")
-  crossDepartmentOverride Boolean   @default(false)
-  isActive                Boolean   @default(true)
-  createdAt               DateTime  @default(now())
-  updatedAt               DateTime  @updatedAt
+  crossDepartmentOverride Boolean           @default(false)
+  isActive                Boolean           @default(true)
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
 
-  assignments KpiAssignment[]
-  submissions KpiSubmission[]
-  approvals   SubmissionApproval[]
-  vacations   EmployeeVacation[]
+  assignments         KpiAssignment[]
+  submissions         KpiSubmission[]
+  approvals           SubmissionApproval[]
+  vacations           EmployeeVacation[]
+  performanceProfiles EmployeePerformanceProfile[]
 
   @@index([departmentId])
   @@index([directManagerEmployeeId])
@@ -153,72 +154,72 @@ model EmployeeProfile {
 }
 
 model Kpi {
-  id                      String            @id @default(cuid())
-  kpiCode                 String            @unique
-  kpiName                 String
-  description             String            @default("") @db.NVarChar(Max)
-  calculationMethod       String            @default("") @db.NVarChar(Max)
+  id                        String      @id @default(cuid())
+  kpiCode                   String      @unique
+  kpiName                   String
+  description               String      @default("") @db.NVarChar(Max)
+  calculationMethod         String      @default("") @db.NVarChar(Max)
   // U | D
-  varianceIndicator       String            @default("U")
+  varianceIndicator         String      @default("U")
   // Legacy free-text label ("%", "Days", "Score /100", blank, or stray Excel
   // prose) - kept as a historical trace but no longer read or written by the
   // app. matrixType below is what drives the form and the scoring formula.
-  matrix                  String            @default("")
+  matrix                    String      @default("")
   // UNIT | TIME | PERCENTAGE
-  matrixType              String            @default("UNIT")
-  defaultTarget           Float?
+  matrixType                String      @default("UNIT")
+  defaultTarget             Float?
   // The library states many targets as prose - ">=95% accuracy & timeliness",
   // "Target per region" - which no numeric column can hold. Kept verbatim so
   // the KPI Library screen reads exactly like the source workbook.
-  targetText              String            @default("")
-  defaultThreshold        Float?
-  defaultWeight           Float?
-  frequency               String            @default("Monthly")
+  targetText                String      @default("")
+  defaultThreshold          Float?
+  defaultWeight             Float?
+  frequency                 String      @default("Monthly")
   // Ownership is often shared ("Central Kitchen / HR") and 117 such labels are
   // not departments in their own right, so the wording is stored as written and
   // the relation is linked only when a real department matches by name.
-  responsibleDepartmentText String          @default("")
-  responsibleDepartmentId String?
-  responsibleDepartment   Department?       @relation(fields: [responsibleDepartmentId], references: [id])
-  formOfSubmission        String            @default("") @db.NVarChar(Max)
+  responsibleDepartmentText String      @default("")
+  responsibleDepartmentId   String?
+  responsibleDepartment     Department? @relation(fields: [responsibleDepartmentId], references: [id])
+  formOfSubmission          String      @default("") @db.NVarChar(Max)
   // GROW_PROFITABILITY | OPERATING_SYSTEM_MATURITY | CUSTOMER_EXPERIENCE.
   // Null = not classified yet (the existing library, until it is classified).
-  strategicPillar         String?
-  isActive                Boolean           @default(true)
+  strategicPillar           String?
+  isActive                  Boolean     @default(true)
   // Independent of isActive: this gates whether a department head's own
   // proposal is usable yet. Untouched (APPROVED) for every KPI created the
   // way the library has always worked.
   // PENDING | APPROVED | REJECTED
-  approvalStatus          String            @default("APPROVED")
-  rejectionReason         String            @default("")
-  createdByUserId         String?
-  createdBy               User?             @relation(fields: [createdByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  createdAt               DateTime          @default(now())
-  updatedAt               DateTime          @updatedAt
+  approvalStatus            String      @default("APPROVED")
+  rejectionReason           String      @default("")
+  createdByUserId           String?
+  createdBy                 User?       @relation(fields: [createdByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdAt                 DateTime    @default(now())
+  updatedAt                 DateTime    @updatedAt
 
   assignments KpiAssignment[]
 }
 
 model KpiAssignment {
-  id                String   @id @default(cuid())
+  id                String          @id @default(cuid())
   employeeProfileId String
   employee          EmployeeProfile @relation(fields: [employeeProfileId], references: [id], onDelete: Cascade)
   kpiId             String
-  kpi               Kpi      @relation(fields: [kpiId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  kpi               Kpi             @relation(fields: [kpiId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   year              Int
   target            Float
   threshold         Float
   weight            Float
-  frequency         String   @default("Monthly")
-  formOfSubmission  String   @default("")
+  frequency         String          @default("Monthly")
+  formOfSubmission  String          @default("")
   effectiveFrom     DateTime
   effectiveTo       DateTime?
   // Which project this person owns under an Operating System Maturity KPI -
   // different employees can carry different projects under the same KPI.
   projectReference  String?
-  isActive          Boolean  @default(true)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  isActive          Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 
   submissions KpiSubmission[]
 
@@ -228,31 +229,36 @@ model KpiAssignment {
 }
 
 model SubmissionPeriod {
-  id                String       @id @default(cuid())
-  month             Int
-  year              Int
+  id                          String    @id @default(cuid())
+  month                       Int
+  year                        Int
   // OPEN | CLOSED | LOCKED
-  status            String       @default("OPEN")
-  opensAt           DateTime?
-  deadlineAt        DateTime?
-  gracePeriodEndsAt DateTime?
-  lockedAt          DateTime?
-  reopenedAt        DateTime?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  status                      String    @default("OPEN")
+  opensAt                     DateTime?
+  deadlineAt                  DateTime?
+  gracePeriodEndsAt           DateTime?
+  // Optional review deadlines per approval stage (display + overdue flags only;
+  // they never block an approval).
+  lineManagerDeadlineAt       DateTime?
+  departmentManagerDeadlineAt DateTime?
+  complianceDeadlineAt        DateTime?
+  lockedAt                    DateTime?
+  reopenedAt                  DateTime?
+  createdAt                   DateTime  @default(now())
+  updatedAt                   DateTime  @updatedAt
 
   @@unique([year, month])
 }
 
 model KpiSubmission {
-  id                          String            @id @default(cuid())
+  id                          String          @id @default(cuid())
   employeeProfileId           String
   // NoAction: EmployeeProfile already reaches this table through
   // KpiAssignment's cascade, and SQL Server refuses the second path. The
   // employee-delete route refuses profiles with submissions anyway.
-  employee                    EmployeeProfile   @relation(fields: [employeeProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  employee                    EmployeeProfile @relation(fields: [employeeProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   kpiAssignmentId             String
-  kpiAssignment               KpiAssignment     @relation(fields: [kpiAssignmentId], references: [id], onDelete: Cascade)
+  kpiAssignment               KpiAssignment   @relation(fields: [kpiAssignmentId], references: [id], onDelete: Cascade)
   submissionMonth             String // "YYYY-MM"
   actualResult                Float
   rawSourceValue              String?
@@ -272,27 +278,27 @@ model KpiSubmission {
   // while another is still being queried. SubmissionApproval.stage is the
   // rollup of these - see rollupStage() in src/lib/approvals.ts.
   // PENDING_LINE_MANAGER | PENDING_DEPARTMENT_MANAGER | PENDING_COMPLIANCE | APPROVED
-  stage                       String            @default("PENDING_LINE_MANAGER")
+  stage                       String          @default("PENDING_LINE_MANAGER")
   // NOT_STARTED | DRAFT | SUBMITTED | UPDATED | LOCKED | REJECTED | REOPENED
-  submissionStatus            String            @default("SUBMITTED")
+  submissionStatus            String          @default("SUBMITTED")
   // TARGET_ACHIEVED | BETWEEN_TARGET_AND_THRESHOLD | BELOW_THRESHOLD
   performanceStatus           String
-  comment                     String            @default("") @db.NVarChar(Max)
+  comment                     String          @default("") @db.NVarChar(Max)
   submittedByUserId           String?
-  submittedBy                 User?             @relation("SubmittedBy", fields: [submittedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  submittedOnBehalfOfEmployee Boolean           @default(false)
+  submittedBy                 User?           @relation("SubmittedBy", fields: [submittedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  submittedOnBehalfOfEmployee Boolean         @default(false)
   // When a reviewer corrects the number, the figure the employee entered is
   // kept here (first correction only) together with who changed it and why -
   // later approvers see both. Null means the number was never adjusted.
   originalActualResult        Float?
-  adjustmentReason            String            @default("") @db.NVarChar(Max)
+  adjustmentReason            String          @default("") @db.NVarChar(Max)
   adjustedByUserId            String?
-  version                     Int               @default(1)
+  version                     Int             @default(1)
   idempotencyKey              String?
-  submittedAt                 DateTime          @default(now())
-  updatedAt                   DateTime          @updatedAt
+  submittedAt                 DateTime        @default(now())
+  updatedAt                   DateTime        @updatedAt
   lockedAt                    DateTime?
-  createdAt                   DateTime          @default(now())
+  createdAt                   DateTime        @default(now())
 
   attachments Attachment[]
 
@@ -302,18 +308,18 @@ model KpiSubmission {
 }
 
 model SubmissionApproval {
-  id                String        @id @default(cuid())
+  id                String          @id @default(cuid())
   employeeProfileId String
   employee          EmployeeProfile @relation(fields: [employeeProfileId], references: [id], onDelete: Cascade)
   submissionMonth   String // "YYYY-MM"
   // PENDING_LINE_MANAGER | PENDING_DEPARTMENT_MANAGER | PENDING_COMPLIANCE | APPROVED
-  stage             String        @default("PENDING_LINE_MANAGER")
+  stage             String          @default("PENDING_LINE_MANAGER")
 
   // All four User relations are NoAction: four FK columns into one table is
   // four referential-action paths from User, which SQL Server refuses.
   submittedByUserId String?
-  submittedBy       User?     @relation("ApprovalSubmittedBy", fields: [submittedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  submittedAt       DateTime  @default(now())
+  submittedBy       User?    @relation("ApprovalSubmittedBy", fields: [submittedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  submittedAt       DateTime @default(now())
 
   lineManagerUserId String?
   lineManager       User?     @relation("ApprovalLineManager", fields: [lineManagerUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -355,21 +361,21 @@ model EmployeeVacation {
 }
 
 model ApprovalEvent {
-  id         String             @id @default(cuid())
-  approvalId String
-  approval   SubmissionApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
-  action     String // SUBMITTED | APPROVED | VALUES_EDITED | REVERTED
+  id              String             @id @default(cuid())
+  approvalId      String
+  approval        SubmissionApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  action          String // SUBMITTED | APPROVED | VALUES_EDITED | REVERTED
   // Same values as SubmissionApproval.stage.
-  stage      String
+  stage           String
   // Which KPI the event was about; null for an action taken on the whole month.
   // Deliberately a plain column rather than a relation, so the history outlives
   // the KPI row being cleared - and so no second cascade path reaches this table.
   kpiSubmissionId String?
   kpiCode         String?
-  userId     String?
-  user       User?              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  comment    String             @default("") @db.NVarChar(Max)
-  createdAt  DateTime           @default(now())
+  userId          String?
+  user            User?              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  comment         String             @default("") @db.NVarChar(Max)
+  createdAt       DateTime           @default(now())
 
   @@index([approvalId])
   @@index([kpiSubmissionId])
@@ -406,20 +412,20 @@ model Attachment {
 // kpi_assignments.manage / kpi_library.manage) never create one of these -
 // their edits are final immediately, same as before this existed.
 model EditRequest {
-  id                String   @id @default(cuid())
+  id                String    @id @default(cuid())
   entityType        String // "KpiAssignment" | "Kpi"
   entityId          String
   // JSON text - SQL Server has no Prisma Json type, same as AuditLog above.
-  oldValues         String   @db.NVarChar(Max)
-  newValues         String   @db.NVarChar(Max)
+  oldValues         String    @db.NVarChar(Max)
+  newValues         String    @db.NVarChar(Max)
   // PENDING | APPROVED | REJECTED
-  status            String   @default("PENDING")
+  status            String    @default("PENDING")
   requestedByUserId String
-  requestedBy       User     @relation("EditRequestedBy", fields: [requestedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  requestedBy       User      @relation("EditRequestedBy", fields: [requestedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   reviewedByUserId  String?
-  reviewedBy        User?    @relation("EditReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  rejectionReason   String   @default("")
-  createdAt         DateTime @default(now())
+  reviewedBy        User?     @relation("EditReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rejectionReason   String    @default("")
+  createdAt         DateTime  @default(now())
   reviewedAt        DateTime?
 
   @@index([entityType, entityId])
@@ -448,21 +454,21 @@ model AuditLog {
 }
 
 model ImportJob {
-  id                String       @id @default(cuid())
+  id                String    @id @default(cuid())
   fileName          String
   importType        String
   workbookSheetName String
   // PENDING | VALIDATING | READY | RUNNING | COMPLETED | FAILED | CANCELLED
-  status            String       @default("PENDING")
-  totalRows         Int          @default(0)
-  validRows         Int          @default(0)
-  failedRows        Int          @default(0)
+  status            String    @default("PENDING")
+  totalRows         Int       @default(0)
+  validRows         Int       @default(0)
+  failedRows        Int       @default(0)
   // JSON text - see AuditLog.
-  errorReport       String?      @db.NVarChar(Max)
-  summary           String?      @db.NVarChar(Max)
+  errorReport       String?   @db.NVarChar(Max)
+  summary           String?   @db.NVarChar(Max)
   uploadedByUserId  String?
-  uploadedBy        User?        @relation(fields: [uploadedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  createdAt         DateTime     @default(now())
+  uploadedBy        User?     @relation(fields: [uploadedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdAt         DateTime  @default(now())
   completedAt       DateTime?
 }
 
@@ -491,19 +497,19 @@ model Notification {
 // No relations on purpose: a reminder is history and must outlive a renamed or
 // removed department, manager or sender.
 model SubmissionReminder {
-  id               String   @id @default(cuid())
-  departmentId     String
-  departmentName   String
-  submissionMonth  String   // "YYYY-MM"
-  recipientEmail   String
-  recipientName    String
-  sentByUserId     String
-  eligibleCount    Int
-  pendingCount     Int
+  id              String   @id @default(cuid())
+  departmentId    String
+  departmentName  String
+  submissionMonth String // "YYYY-MM"
+  recipientEmail  String
+  recipientName   String
+  sentByUserId    String
+  eligibleCount   Int
+  pendingCount    Int
   // SENT | FAILED
-  status           String
-  error            String   @default("") @db.NVarChar(Max)
-  sentAt           DateTime @default(now())
+  status          String
+  error           String   @default("") @db.NVarChar(Max)
+  sentAt          DateTime @default(now())
 
   @@index([submissionMonth, departmentId, sentAt])
 }
@@ -514,18 +520,18 @@ model SubmissionReminder {
 // of their department. Never deleted once a department or a financial record
 // points at it - it is switched to inactive instead.
 model Company {
-  id              String   @id @default(cuid())
-  code            String   @unique
+  id              String    @id @default(cuid())
+  code            String    @unique
   name            String
   // PARENT | SUBSIDIARY
-  companyType     String   @default("SUBSIDIARY")
+  companyType     String    @default("SUBSIDIARY")
   parentCompanyId String?
-  parentCompany   Company? @relation("CompanyGroup", fields: [parentCompanyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parentCompany   Company?  @relation("CompanyGroup", fields: [parentCompanyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   subsidiaries    Company[] @relation("CompanyGroup")
-  isActive        Boolean  @default(true)
-  effectiveDate   DateTime @default(now())
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  isActive        Boolean   @default(true)
+  effectiveDate   DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   departments DepartmentCompany[]
   finance     CompanyFinance[]
@@ -620,4 +626,50 @@ model MenaitechSyncLog {
 
   @@unique([employeeProfileId, submissionMonth])
   @@index([status])
+}
+
+// Performance Profile of one employee from a quarter on (set individually by
+// Admin/HR - never by department, role or position):
+//   FINANCIAL_KPI  KPI, Sales and EBITDA count on the scorecard
+//   KPI_ONLY       only the KPI component counts; Sales/EBITDA are N/A
+// The profile in force for a quarter is the latest row whose effectiveQuarter
+// is not after it, so a change from a later quarter never alters earlier
+// quarters. No row = "not set": nothing is assumed.
+model EmployeePerformanceProfile {
+  id                String          @id @default(cuid())
+  employeeProfileId String
+  employeeProfile   EmployeeProfile @relation(fields: [employeeProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  // FINANCIAL_KPI | KPI_ONLY
+  profile           String
+  // "YYYY-Qn"
+  effectiveQuarter  String
+  justification     String          @default("") @db.NVarChar(1000)
+  setByUserId       String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@unique([employeeProfileId, effectiveQuarter])
+}
+
+// Scorecard component weights and thresholds of a Performance Profile from a
+// quarter on (Rewards & Tiers > Scorecard settings). Until a row exists the
+// business baseline in src/lib/scorecardPolicy.ts applies. Sales/EBITDA are
+// null for KPI_ONLY.
+model ScorecardPolicy {
+  id               String   @id @default(cuid())
+  // FINANCIAL_KPI | KPI_ONLY
+  profile          String
+  effectiveQuarter String
+  kpiWeight        Float
+  salesWeight      Float?
+  ebitdaWeight     Float?
+  kpiThreshold     Float
+  salesThreshold   Float?
+  ebitdaThreshold  Float?
+  note             String   @default("") @db.NVarChar(1000)
+  setByUserId      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([profile, effectiveQuarter])
 }

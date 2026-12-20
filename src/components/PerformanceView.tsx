@@ -476,7 +476,7 @@ function DepartmentList({ departments, onOpen }: { departments: Department[]; on
                 <span className="min-w-0 flex-1 sm:flex-none sm:w-64">
                   <span className="block truncate text-[13.5px] font-medium text-slate-800">{d.name}</span>
                   <span className="block truncate text-[11.5px] text-slate-400">
-                    {d.employeesCounted} of {d.employees} employees counted
+                    {d.employeesCounted} of {d.employees} employees (headcount) counted
                   </span>
                 </span>
                 <span className="relative hidden h-2 flex-1 rounded-full bg-slate-100 sm:block" aria-hidden>
@@ -713,7 +713,8 @@ export default function PerformanceView() {
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight text-slate-900 sm:text-[26px]">Performance</h1>
           <p className="mt-0.5 max-w-xl text-[13px] text-slate-500">
-            Average of final monthly scores for the months you pick. A month counts once Compliance has approved it.
+            Average of final monthly scores for the months you pick. A month counts once Compliance has approved it -
+            check Reporting completeness above for how many people that covers.
           </p>
         </div>
       </div>
@@ -783,7 +784,7 @@ export default function PerformanceView() {
               <Hero
                 key={`all|${key}`}
                 title={can('dashboards.view_all') ? 'Whole company' : 'All your departments'}
-                caption={`Average score · ${company.employeesCounted} of ${company.employees} employees in ${departments.length} departments counted`}
+                caption={`Approved average · ${company.employeesCounted} of ${company.employees} employees (headcount) in ${departments.length} departments counted`}
                 range={range}
                 roomy={!yourScore}
                 score={company.average}
@@ -800,7 +801,7 @@ export default function PerformanceView() {
             <Hero
               key={`dept|${key}`}
               title={`${dept.name} department`}
-              caption={`Average score · ${dept.employeesCounted} of ${dept.employees} employees counted`}
+              caption={`Approved average · ${dept.employeesCounted} of ${dept.employees} employees (headcount) counted`}
               range={range}
               roomy={!yourScore}
               score={dept.average}

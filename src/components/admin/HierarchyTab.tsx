@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
 import { useIsMobile } from '@/hooks/useMediaQuery';
+import { quarterLabel } from '@/lib/companies';
 
 interface Emp {
   id: string;
@@ -19,7 +20,17 @@ interface Emp {
   totalReports: number;
   crossDepartmentOverride: boolean;
   canEdit?: boolean;
+  departmentManagerEmployeeId?: string | null;
+  departmentManagerName?: string | null;
+  isDepartmentManager?: boolean;
+  profile?: { code: string; label: string; effectiveQuarter: string } | null;
 }
+
+// Same colours as the Users tab's profile badge.
+const PROFILE_BADGE: Record<string, string> = {
+  FINANCIAL_KPI: 'bg-indigo-100 text-indigo-700',
+  KPI_ONLY: 'bg-teal-100 text-teal-700',
+};
 
 export default function HierarchyTab() {
   const { departments } = useApp();
@@ -31,6 +42,7 @@ export default function HierarchyTab() {
     canManage: boolean;
     scope?: 'ALL' | 'DEPARTMENT';
     managedDepartmentIds?: string[] | null;
+    quarter?: string;
   } | null>(null);
   // A department head edits reporting lines inside their department only.
   const deptScope = data?.scope === 'DEPARTMENT';
@@ -41,6 +53,8 @@ export default function HierarchyTab() {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [issueFilter, setIssueFilter] = useState('');
+  // '' = any, 'none' = no profile in force this quarter, otherwise a profile code.
+  const [profileFilter, setProfileFilter] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Emp | null>(null);
 
@@ -102,17 +116,29 @@ export default function HierarchyTab() {
     }
     if (deptFilter && e.departmentId !== deptFilter) return false;
     if (issueFilter === 'no_manager' && e.directManagerEmployeeId) return false;
+    if (issueFilter === 'root' && (e.directManagerEmployeeId || e.totalReports === 0)) return false;
+    if (issueFilter === 'alone' && (e.directManagerEmployeeId || e.totalReports > 0)) return false;
     if (issueFilter === 'managers' && e.totalReports === 0) return false;
+    if (issueFilter === 'department_managers' && !e.isDepartmentManager) return false;
     if (issueFilter === 'cross_department' && !e.crossDepartmentOverride) return false;
+    if (profileFilter === 'none' ? !!e.profile : profileFilter && e.profile?.code !== profileFilter) return false;
     return true;
   }
-  const filtersActive = !!(search || deptFilter || issueFilter);
+  const filtersActive = !!(search || deptFilter || issueFilter || profileFilter);
 
   const matchingEmployees = useMemo(
     () => (data?.employees ?? []).filter((e) => e.isActive && matches(e)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, search, deptFilter, issueFilter]
+    [data, search, deptFilter, issueFilter, profileFilter]
   );
+
+  // People without a manager split into the top of a reporting line (someone
+  // reports to them - typically a legitimate root position) and people with
+  // neither a manager nor reports, who are the ones worth checking.
+  const noManager = useMemo(() => {
+    const active = (data?.employees ?? []).filter((e) => e.isActive && !e.directManagerEmployeeId);
+    return { roots: active.filter((e) => e.totalReports > 0).length, alone: active.filter((e) => e.totalReports === 0).length };
+  }, [data]);
 
   function renderNode(e: Emp, depth: number, flat = false): React.ReactNode {
     const children = flat ? [] : (childrenMap.get(e.employeeId) ?? []);
@@ -137,7 +163,34 @@ export default function HierarchyTab() {
           <span className="text-[13px] sm:text-sm font-medium text-slate-700 whitespace-nowrap">{e.fullName}</span>
           <span className="text-[11px] sm:text-xs text-slate-400 font-mono">{e.employeeId}</span>
           {e.position && <span className="hidden sm:inline text-xs text-slate-400">{e.position}</span>}
-          <span className="hidden sm:inline badge bg-slate-100 text-slate-500">{e.departmentName ?? 'No dept'}</span>
+          <span
+            className="hidden sm:inline badge bg-slate-100 text-slate-500"
+            title={e.departmentId ? `Department Manager: ${e.departmentManagerName ?? e.departmentManagerEmployeeId ?? 'none set'}` : undefined}
+          >
+            {e.departmentName ?? 'No dept'}
+          </span>
+          {/* In the tree, a department manager who is also the direct manager
+              is already the row above - named only when they differ. */}
+          {e.isDepartmentManager ? (
+            <span className="hidden sm:inline badge bg-brand-50 text-brand-700">Department Manager</span>
+          ) : e.departmentId && (flat || !e.departmentManagerEmployeeId || e.departmentManagerEmployeeId !== e.directManagerEmployeeId) ? (
+            <span className="hidden md:inline text-[11px] text-slate-400 whitespace-nowrap">
+              Dept. manager:{' '}
+              {e.departmentManagerEmployeeId
+                ? e.departmentManagerName ?? e.departmentManagerEmployeeId
+                : <span className="text-amber-600">none set</span>}
+            </span>
+          ) : null}
+          {e.profile ? (
+            <span className={`hidden sm:inline badge ${PROFILE_BADGE[e.profile.code] ?? 'bg-slate-100 text-slate-500'}`} title={`Performance Profile from ${e.profile.effectiveQuarter}`}>
+              {e.profile.label}
+            </span>
+          ) : (
+            <span className="hidden sm:inline badge bg-slate-50 text-slate-400" title="No Performance Profile in force this quarter">Profile not set</span>
+          )}
+          {!e.directManagerEmployeeId && e.totalReports > 0 && (
+            <span className="badge bg-slate-100 text-slate-600" title="Nobody above them, and people report to them: the top of a reporting line.">top of line</span>
+          )}
           {e.totalReports > 0 && (
             <span className="badge bg-brand-100 text-brand-700" title={`${e.directReports} direct / ${e.totalReports} total reports`}>
               {e.directReports}d / {e.totalReports}t
@@ -170,26 +223,66 @@ export default function HierarchyTab() {
         <select className="input !text-[13px]" value={issueFilter} onChange={(e) => setIssueFilter(e.target.value)}>
           <option value="">Everyone</option>
           <option value="no_manager">Without a manager</option>
+          <option value="root">Without a manager - top of a line</option>
+          <option value="alone">Without a manager or reports</option>
           <option value="managers">Managers only</option>
+          <option value="department_managers">Department managers</option>
           <option value="cross_department">Reporting across departments</option>
         </select>
+        <select className="input !text-[13px]" value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)}>
+          <option value="">Any profile</option>
+          <option value="FINANCIAL_KPI">Financial + KPI</option>
+          <option value="KPI_ONLY">KPI Only</option>
+          <option value="none">Profile not set</option>
+        </select>
         {filtersActive && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setSearch(''); setDeptFilter(''); setIssueFilter(''); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setSearch(''); setDeptFilter(''); setIssueFilter(''); setProfileFilter(''); }}>
             Clear
           </button>
         )}
         <div className="flex-1" />
         {data.warnings.employeesWithoutManager.length > 0 && (
-          <span className="badge bg-amber-100 text-amber-700" title={data.warnings.employeesWithoutManager.map((x: any) => x.fullName).join(', ')}>
+          <button
+            type="button"
+            className="badge bg-amber-100 text-amber-700 hover:bg-amber-200"
+            title={data.warnings.employeesWithoutManager.map((x: any) => x.fullName).join(', ')}
+            onClick={() => setIssueFilter('no_manager')}
+          >
             ⚠ {data.warnings.employeesWithoutManager.length} employees without manager
-          </span>
+          </button>
         )}
         {data.warnings.departmentsWithoutManager.length > 0 && (
           <span className="badge bg-amber-100 text-amber-700" title={data.warnings.departmentsWithoutManager.map((x: any) => x.name).join(', ')}>
             ⚠ {data.warnings.departmentsWithoutManager.length} departments without manager
           </span>
         )}
+        {(data.warnings.crossDepartmentReporting?.length ?? 0) > 0 && (
+          <button
+            type="button"
+            className="badge bg-amber-50 text-amber-700 hover:bg-amber-100"
+            title={data.warnings.crossDepartmentReporting.map((x: any) => x.fullName).join(', ')}
+            onClick={() => setIssueFilter('cross_department')}
+          >
+            ↔ {data.warnings.crossDepartmentReporting.length} reporting across departments
+          </button>
+        )}
       </div>
+
+      {data.warnings.employeesWithoutManager.length > 0 && (
+        <p className="text-[12px] text-slate-500 px-1">
+          Someone without a manager is not automatically a mistake: the top of each reporting line has nobody above
+          them. Of the {data.warnings.employeesWithoutManager.length} without a manager,{' '}
+          <button type="button" className="text-brand-600 hover:underline" onClick={() => setIssueFilter('root')}>
+            {noManager.roots} head a reporting line
+          </button>{' '}
+          and{' '}
+          <button type="button" className="text-brand-600 hover:underline" onClick={() => setIssueFilter('alone')}>
+            {noManager.alone} have no reports either
+          </button>{' '}
+          - those are the ones worth checking.
+          {data.quarter ? ` Performance Profiles shown are those in force for ${quarterLabel(data.quarter)}; they never change reporting lines or access.` : ''}
+        </p>
+      )}
 
       {/* Filtering a tree by hiding branches leaves orphans dangling, so a
           filtered view drops to a flat list of the people who match. */}
@@ -213,7 +306,16 @@ export default function HierarchyTab() {
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setEditing(null)}>
           <div className="card w-full sm:max-w-md p-5 rounded-b-none sm:rounded-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-bold text-slate-800 mb-1">{editing.fullName}</h3>
-            <p className="text-xs text-slate-400 mb-4">{editing.employeeId} · {editing.departmentName ?? 'No department'}</p>
+            <p className="text-xs text-slate-400 mb-1">{editing.employeeId} · {editing.departmentName ?? 'No department'}</p>
+            <p className="text-xs text-slate-400 mb-4">
+              Department Manager:{' '}
+              {editing.isDepartmentManager
+                ? 'this person'
+                : editing.departmentId
+                  ? editing.departmentManagerName ?? editing.departmentManagerEmployeeId ?? 'none set'
+                  : '—'}
+              {' · '}Performance Profile: {editing.profile ? `${editing.profile.label} (from ${editing.profile.effectiveQuarter})` : 'not set'}
+            </p>
 
             <label className="label">Direct Manager</label>
             <select

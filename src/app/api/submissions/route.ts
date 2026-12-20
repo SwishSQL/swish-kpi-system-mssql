@@ -12,6 +12,7 @@ import {
   configForMonth,
 } from '@/lib/submissions';
 import { employeeFinalScore } from '@/lib/scoring';
+import { buildSubmissionLifecycle } from '@/lib/submissionLifecycle';
 import {
   authorityIn,
   loadAuthorityContext,
@@ -161,15 +162,23 @@ export const GET = wrap(async (req: NextRequest) => {
         submissionStatus: { not: 'DRAFT' },
         employeeProfileId: { in: statusIds },
       },
-      select: { kpiAssignmentId: true, stage: true, submissionStatus: true },
+      select: {
+        kpiAssignmentId: true,
+        stage: true,
+        submissionStatus: true,
+        calculatedScore: true,
+        weightAtSubmission: true,
+      },
     }),
   ]);
   const submittedAssignmentIds = new Set(statusSubs.map((s) => s.kpiAssignmentId));
   const dueIdsByEmployee = new Map<string, string[]>();
+  const dueWeight = new Map<string, number>();
   for (const a of statusDue) {
     const list = dueIdsByEmployee.get(a.employeeProfileId) ?? [];
     list.push(a.id);
     dueIdsByEmployee.set(a.employeeProfileId, list);
+    dueWeight.set(a.id, a.weight);
   }
   const deptOfProfile = new Map(statusProfiles.map((p) => [p.id, p.departmentId]));
   // People per department for the cards. Each person with KPIs due lands in
@@ -178,21 +187,57 @@ export const GET = wrap(async (req: NextRequest) => {
   // approved - so the four add up to the people counted, and "submitted" is
   // everyone who is not in the first group.
   const subStateByAssignment = new Map(statusSubs.map((s) => [s.kpiAssignmentId, s]));
-  type PeopleTally = { people: number; submitted: number; notSubmitted: number; awaiting: number; returned: number; approved: number };
+  // `people` is the eligible count (everyone with at least one KPI due).
+  // completionRate = submitted / eligible, approvalCoverage = approved /
+  // eligible. score is the mean monthly score of the fully approved people
+  // only - provisional until every eligible person is approved.
+  type PeopleTally = {
+    people: number;
+    submitted: number;
+    notSubmitted: number;
+    awaiting: number;
+    returned: number;
+    approved: number;
+    completionRate: number | null;
+    approvalCoverage: number | null;
+    score: number | null;
+    scoreProvisional: boolean;
+    scoreSum: number;
+  };
+  const emptyTally = (): PeopleTally => ({
+    people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0,
+    completionRate: null, approvalCoverage: null, score: null, scoreProvisional: true, scoreSum: 0,
+  });
   const peopleTally = new Map<string | null, PeopleTally>();
   for (const [pid, dueIds] of dueIdsByEmployee) {
     const key = deptOfProfile.get(pid) ?? null;
-    const t = peopleTally.get(key) ?? { people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0 };
+    const t = peopleTally.get(key) ?? emptyTally();
     const states = dueIds.map((id) => subStateByAssignment.get(id));
     const complete = states.every((x) => !!x);
     t.people++;
-    if (states.some((x) => x && (x.submissionStatus === 'REJECTED' || x.submissionStatus === 'REOPENED'))) t.returned++;
+    if (states.some((x) => x && x.stage !== 'APPROVED' && (x.submissionStatus === 'REJECTED' || x.submissionStatus === 'REOPENED'))) t.returned++;
     else if (!complete) t.notSubmitted++;
-    else if (states.every((x) => x!.stage === 'APPROVED')) t.approved++;
-    else t.awaiting++;
+    else if (states.every((x) => x!.stage === 'APPROVED')) {
+      t.approved++;
+      // The same monthly score the employee card shows: approved scores,
+      // weighted by the weight each was scored with.
+      t.scoreSum += employeeFinalScore(
+        dueIds.map((id, i) => ({
+          score: states[i]!.calculatedScore,
+          weight: states[i]!.weightAtSubmission ?? dueWeight.get(id) ?? 0,
+        }))
+      ).finalScore;
+    } else t.awaiting++;
     peopleTally.set(key, t);
   }
-  for (const t of peopleTally.values()) t.submitted = t.people - t.notSubmitted;
+  const pct = (n: number, d: number) => (d === 0 ? null : Math.round((n / d) * 10000) / 100);
+  for (const t of peopleTally.values()) {
+    t.submitted = t.people - t.notSubmitted;
+    t.completionRate = pct(t.submitted, t.people);
+    t.approvalCoverage = pct(t.approved, t.people);
+    t.score = t.approved === 0 ? null : Math.round((t.scoreSum / t.approved) * 100) / 100;
+    t.scoreProvisional = t.approved < t.people;
+  }
   const deptTally = new Map<string | null, { total: number; complete: number; started: number }>();
   for (const [pid, dueIds] of dueIdsByEmployee) {
     const key = deptOfProfile.get(pid) ?? null;
@@ -232,9 +277,7 @@ export const GET = wrap(async (req: NextRequest) => {
               : 'PARTIAL',
         submittedCount: t?.complete ?? 0,
         dueCount: t?.total ?? 0,
-        people: peopleTally.get(d.departmentId) ?? {
-          people: 0, submitted: 0, notSubmitted: 0, awaiting: 0, returned: 0, approved: 0,
-        },
+        people: (({ scoreSum: _s, ...rest }) => rest)(peopleTally.get(d.departmentId) ?? emptyTally()),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -322,6 +365,22 @@ export const GET = wrap(async (req: NextRequest) => {
     ).map((m) => [m.employeeId, m.fullName])
   );
   const adjusterName = new Map(adjusters.map((u) => [u.id, u.fullName]));
+  // Who submitted and who signed each stage off, for the workflow strip on
+  // each card - read from the approval records already loaded above.
+  const stampUserIds = new Set<string>();
+  for (const a of approvals) {
+    for (const id of [a.submittedByUserId, a.lineManagerUserId, a.departmentManagerUserId, a.complianceUserId]) {
+      if (id) stampUserIds.add(id);
+    }
+  }
+  const stampUserName = new Map(
+    (stampUserIds.size
+      ? await db.user.findMany({ where: { id: { in: [...stampUserIds] } }, select: { id: true, fullName: true } })
+      : []
+    ).map((u) => [u.id, u.fullName])
+  );
+  const nameOf = (id: string | null) => (id ? stampUserName.get(id) ?? null : null);
+  const now = new Date();
 
   // Read the reporting picture once: judging authority per row re-read every
   // active profile each time, which is most of what made this screen slow.
@@ -495,6 +554,44 @@ export const GET = wrap(async (req: NextRequest) => {
         ? { totalWeight: 0, weightsValid: true }
         : employeeFinalScore(rows.map((r) => ({ score: 0, weight: r.weight })));
 
+    // Employee -> line manager -> department manager -> compliance, from the
+    // records above. Display only; nothing here acts on the month.
+    const empSubs = empAssignments
+      .map((a) => subByAssignment.get(a.id))
+      .filter((s): s is NonNullable<typeof s> => !!s);
+    const returnedAt = empSubs
+      .filter((s) => s.submissionStatus === 'REJECTED')
+      .map((s) => latestReview.get(s.id)?.createdAt ?? null)
+      .filter((d): d is Date => !!d)
+      .sort((x, y) => y.getTime() - x.getTime())[0] ?? null;
+    const workflow = buildSubmissionLifecycle({
+      now,
+      employeeName: profile.fullName,
+      submittedByName: nameOf(approval?.submittedByUserId ?? null),
+      hasDraft: empSubs.some((s) => s.submissionStatus === 'DRAFT'),
+      returnedToEmployee: empSubs.some((s) => s.submissionStatus === 'REJECTED'),
+      returnedAt,
+      reopenedForReview: empSubs.some((s) => s.submissionStatus === 'REOPENED'),
+      approval: approval
+        ? {
+            stage: approval.stage,
+            submittedAt: approval.submittedAt,
+            lineManagerAt: approval.lineManagerAt,
+            departmentManagerAt: approval.departmentManagerAt,
+            complianceAt: approval.complianceAt,
+            lineManagerByName: nameOf(approval.lineManagerUserId),
+            departmentManagerByName: nameOf(approval.departmentManagerUserId),
+            complianceByName: nameOf(approval.complianceUserId),
+          }
+        : null,
+      hasLineManager: shape.hasLineManager,
+      lineManagerName,
+      hasDepartmentManager: shape.hasDepartmentManager,
+      departmentManagerName: deptManagerName,
+      period,
+      lastReminderAt: profile.departmentId ? lastReminderByDept.get(profile.departmentId) ?? null : null,
+    });
+
     employees.push({
       profile: {
         id: profile.id,
@@ -518,6 +615,7 @@ export const GET = wrap(async (req: NextRequest) => {
             complianceAt: approval.complianceAt,
           }
         : null,
+      workflow,
       canApproveAs: canActNow,
       // Deliberately narrower than canSubmit: an employee who put their own
       // results under the wrong month is exactly who should not be trusted to

@@ -7,11 +7,37 @@ import { notifyUsers, submissionLink } from '@/lib/notify';
 
 export const dynamic = 'force-dynamic';
 
+const optionalDate = z.string().nullable().optional();
+
 const patchSchema = z.object({
   action: z.enum(['open', 'close', 'lock', 'reopen', 'update']),
-  deadlineAt: z.string().nullable().optional(),
-  gracePeriodEndsAt: z.string().nullable().optional(),
+  // Each date: a value sets it, null clears it, absent leaves it alone.
+  deadlineAt: optionalDate,
+  gracePeriodEndsAt: optionalDate,
+  // Approval-stage deadlines: reference dates for reviewers (display and
+  // overdue flags only) - they never block an approval.
+  lineManagerDeadlineAt: optionalDate,
+  departmentManagerDeadlineAt: optionalDate,
+  complianceDeadlineAt: optionalDate,
 });
+
+const DATE_FIELDS = [
+  ['deadlineAt', 'The submission deadline'],
+  ['gracePeriodEndsAt', 'Grace until'],
+  ['lineManagerDeadlineAt', 'The line-manager approval deadline'],
+  ['departmentManagerDeadlineAt', 'The department-manager approval deadline'],
+  ['complianceDeadlineAt', 'The compliance review deadline'],
+] as const;
+type DateField = (typeof DATE_FIELDS)[number][0];
+
+/** undefined = leave alone, null = clear, otherwise the date; a value that is not a date is refused. */
+function parsePeriodDate(v: string | null | undefined, label: string): Date | null | undefined {
+  if (v === undefined) return undefined;
+  if (!v) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) throw new ApiError(400, `${label} is not a valid date.`);
+  return d;
+}
 
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
@@ -21,6 +47,12 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
   const period = await db.submissionPeriod.findUnique({ where: { id: params.id } });
   if (!period) throw new ApiError(404, 'Period not found.');
   const monthKey = `${period.year}-${String(period.month).padStart(2, '0')}`;
+  // Parsed before the transaction so a bad date changes nothing.
+  const dates: Partial<Record<DateField, Date | null>> = {};
+  for (const [key, label] of DATE_FIELDS) {
+    const v = parsePeriodDate(body[key], label);
+    if (v !== undefined) dates[key] = v;
+  }
 
   await db.$transaction(async (tx) => {
     if (body.action === 'open') {
@@ -49,26 +81,19 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         data: { submissionStatus: 'REOPENED', lockedAt: null },
       });
     }
-    if (body.deadlineAt !== undefined || body.gracePeriodEndsAt !== undefined) {
-      await tx.submissionPeriod.update({
-        where: { id: period.id },
-        data: {
-          deadlineAt: body.deadlineAt === undefined ? undefined : body.deadlineAt ? new Date(body.deadlineAt) : null,
-          gracePeriodEndsAt:
-            body.gracePeriodEndsAt === undefined
-              ? undefined
-              : body.gracePeriodEndsAt
-                ? new Date(body.gracePeriodEndsAt)
-                : null,
-        },
-      });
+    if (Object.keys(dates).length > 0) {
+      await tx.submissionPeriod.update({ where: { id: period.id }, data: dates });
     }
     await logAudit(tx, {
       userId: ctx.user.id,
       action: `PERIOD_${body.action.toUpperCase()}`,
       entityType: 'SubmissionPeriod',
       entityId: period.id,
-      oldValues: { status: period.status },
+      // The dates being changed are recorded with what they were before.
+      oldValues: {
+        status: period.status,
+        ...Object.fromEntries(Object.keys(dates).map((k) => [k, period[k as DateField]])),
+      },
       newValues: body,
       ipAddress: ctx.ip,
       userAgent: ctx.ua,

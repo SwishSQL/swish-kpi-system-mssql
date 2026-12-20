@@ -4,7 +4,8 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, requirePerm, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { quarterKey } from '@/lib/companies';
-import { currentCompanyMap, departmentBrandMap } from '@/lib/companyQueries';
+import { currentCompanyMap, departmentBrandLinks, departmentBrandMap } from '@/lib/companyQueries';
+import { brandLinkSummary } from '@/lib/orgSummary';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,8 +19,14 @@ export const GET = wrap(async (req: NextRequest) => {
   if (!allowed) throw new ApiError(403, 'You do not have permission to perform this action.');
 
   const quarter = quarterKey(new Date());
-  const [companies, current, activeEmployees, deptBrand, departments] = await Promise.all([
-    db.company.findMany({ orderBy: [{ companyType: 'asc' }, { name: 'asc' }], include: { parentCompany: { select: { id: true, name: true, code: true } } } }),
+  const [companies, current, activeEmployees, deptBrand, departments, linksByDept] = await Promise.all([
+    db.company.findMany({
+      orderBy: [{ companyType: 'asc' }, { name: 'asc' }],
+      include: {
+        parentCompany: { select: { id: true, name: true, code: true } },
+        _count: { select: { finance: true, subsidiaries: true } },
+      },
+    }),
     currentCompanyMap(quarter),
     db.employeeProfile.count({ where: { isActive: true } }),
     departmentBrandMap(quarter),
@@ -28,7 +35,11 @@ export const GET = wrap(async (req: NextRequest) => {
       select: { id: true, code: true, name: true, _count: { select: { employees: { where: { isActive: true } } } } },
       orderBy: { name: 'asc' },
     }),
+    departmentBrandLinks(),
   ]);
+  // Where each department's current link comes from (its effective quarter)
+  // and any change already recorded for a later quarter. Read-only.
+  const linkOf = new Map(departments.map((d) => [d.id, brandLinkSummary(linksByDept.get(d.id) ?? [], quarter)]));
   const activeIds = new Set(
     (await db.employeeProfile.findMany({ where: { isActive: true }, select: { id: true } })).map((e) => e.id)
   );
@@ -40,7 +51,16 @@ export const GET = wrap(async (req: NextRequest) => {
     counts.set(link.companyId, (counts.get(link.companyId) ?? 0) + 1);
   }
   const deptsOf = (brandId: string) =>
-    departments.filter((d) => deptBrand.get(d.id) === brandId).map((d) => ({ id: d.id, name: d.name }));
+    departments
+      .filter((d) => deptBrand.get(d.id) === brandId)
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        code: d.code,
+        employeeCount: d._count.employees,
+        effectiveQuarter: linkOf.get(d.id)?.effectiveQuarter ?? null,
+        coversEarlier: linkOf.get(d.id)?.coversEarlier ?? false,
+      }));
   return NextResponse.json({
     quarter,
     canManage: ctx.perms.has('companies.manage'),
@@ -49,7 +69,20 @@ export const GET = wrap(async (req: NextRequest) => {
     unlinkedDepartments: departments
       .filter((d) => !deptBrand.has(d.id) && d._count.employees > 0)
       .map((d) => ({ id: d.id, name: d.name, employeeCount: d._count.employees })),
-    departments: departments.map((d) => ({ id: d.id, code: d.code, name: d.name, employeeCount: d._count.employees, brandId: deptBrand.get(d.id) ?? null })),
+    departments: departments.map((d) => {
+      const link = linkOf.get(d.id);
+      return {
+        id: d.id,
+        code: d.code,
+        name: d.name,
+        employeeCount: d._count.employees,
+        brandId: deptBrand.get(d.id) ?? null,
+        brandEffectiveQuarter: link?.effectiveQuarter ?? null,
+        brandCoversEarlier: link?.coversEarlier ?? false,
+        brandNext: link?.next ?? null,
+        brandHistory: link?.history ?? [],
+      };
+    }),
     companies: companies.map((c) => ({
       id: c.id,
       code: c.code,
@@ -59,6 +92,8 @@ export const GET = wrap(async (req: NextRequest) => {
       parentCompanyName: c.parentCompany?.name ?? null,
       isActive: c.isActive,
       effectiveDate: c.effectiveDate,
+      financeRecords: c._count.finance,
+      subsidiaryCount: c._count.subsidiaries,
       employeeCount: counts.get(c.id) ?? 0,
       departments: deptsOf(c.id),
     })),

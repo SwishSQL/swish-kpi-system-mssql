@@ -3,8 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
+import { takeAdminDepartmentHint } from '@/lib/adminLinks';
 import BulkUpload from '@/components/admin/BulkUpload';
 import ConfirmRemove from '@/components/admin/ConfirmRemove';
+import PerformanceProfileModal, { ProfileBadge } from '@/components/admin/PerformanceProfileModal';
+
+function thisQuarter() {
+  const d = new Date();
+  return `${d.getFullYear()}-Q${Math.ceil((d.getMonth() + 1) / 3)}`;
+}
 
 const ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPLIANCE_SPECIALIST', 'HR_ADMIN', 'EMPLOYEE'];
 
@@ -14,6 +21,8 @@ export default function UsersTab() {
   const [noAccount, setNoAccount] = useState<any[]>([]);
   const [q, setQ] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
+  // A shortcut from the Departments tab opens this tab filtered to that department.
+  useEffect(() => { const d = takeAdminDepartmentHint('users'); if (d) setDeptFilter(d); }, []);
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   // '' = all, 'none' = no brand, otherwise a brand id. The brand is always the
@@ -30,6 +39,19 @@ export default function UsersTab() {
   const [editing, setEditing] = useState<any>(null);
   const [removing, setRemoving] = useState<any>(null);
   const createFormRef = useRef<HTMLFormElement>(null);
+  // Performance Profiles (per person, by quarter). Read for everyone who sees
+  // Users; only Admin/HR get the Save controls (the API re-checks).
+  const [profileQuarter, setProfileQuarter] = useState(thisQuarter());
+  const [profileOf, setProfileOf] = useState<Map<string, { code: string | null; label: string; effectiveQuarter: string | null }>>(new Map());
+  const [profileFilter, setProfileFilter] = useState('');
+  const [profileFor, setProfileFor] = useState<string | null>(null);
+  const loadProfiles = useCallback(() => {
+    api(`/api/performance-profiles?quarter=${profileQuarter}`)
+      .then((r) => setProfileOf(new Map(r.profiles.map((p: any) => [p.employeeId, p]))))
+      .catch(() => {});
+  }, [profileQuarter]);
+  useEffect(loadProfiles, [loadProfiles]);
+  const profileCode = (employeeId: string) => profileOf.get(employeeId)?.code ?? null;
 
   // The page scrolls inside <main>, not the window, so scrolling the window
   // left the form open above the fold and the click looked like it did nothing.
@@ -87,11 +109,24 @@ export default function UsersTab() {
         if (statusFilter === 'inactive' && u.isActive) return false;
         if (statusFilter === 'temp_password' && !u.mustChangePassword) return false;
         if (statusFilter === 'never_logged_in' && u.lastLoginAt) return false;
+        if (profileFilter && (profileCode(u.employeeId) ?? 'NONE') !== profileFilter) return false;
         return true;
       }),
-    [allUsers, deptFilter, roleFilter, statusFilter, companyFilter]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allUsers, deptFilter, roleFilter, statusFilter, companyFilter, profileFilter, profileOf]
   );
-  const activeFilters = [deptFilter, roleFilter, statusFilter, companyFilter].filter(Boolean).length;
+  const activeFilters = [deptFilter, roleFilter, statusFilter, companyFilter, profileFilter].filter(Boolean).length;
+  // Profile counts for the department filter (or everyone), active employees only.
+  const profileCounts = useMemo(() => {
+    // From the profiles list itself (every active employee, with or without a
+    // login), so these match the Scorecard, Departments and Control Center.
+    const c = { FINANCIAL_KPI: 0, KPI_ONLY: 0, NONE: 0 };
+    for (const p of profileOf.values() as Iterable<any>) {
+      if (deptFilter && (p.departmentId ?? '') !== deptFilter) continue;
+      c[(p.code ?? 'NONE') as keyof typeof c]++;
+    }
+    return c;
+  }, [deptFilter, profileOf]);
 
   async function createUser(e: React.FormEvent) {
     e.preventDefault();
@@ -240,8 +275,14 @@ export default function UsersTab() {
           <option value="temp_password">Still on temporary password</option>
           <option value="never_logged_in">Never logged in</option>
         </select>
+        <select className="input !text-[13px]" value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)} aria-label="Performance profile">
+          <option value="">Any profile</option>
+          <option value="FINANCIAL_KPI">Financial + KPI</option>
+          <option value="KPI_ONLY">KPI Only</option>
+          <option value="NONE">Profile not set</option>
+        </select>
         {activeFilters > 0 && (
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setRoleFilter(''); setStatusFilter(''); setCompanyFilter(''); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setRoleFilter(''); setStatusFilter(''); setCompanyFilter(''); setProfileFilter(''); }}>
             Clear
           </button>
         )}
@@ -257,6 +298,23 @@ export default function UsersTab() {
         )}
       </div>
       {msg && <div className={`text-sm px-3 py-2 rounded-md border ${msg.startsWith('✔') ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-red-50 border-red-200 text-red-700'}`}>{msg}</div>}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-[12.5px]">
+        <span className="font-semibold text-slate-700">Performance profiles</span>
+        <select className="input !py-0.5 !text-[12px]" value={profileQuarter} onChange={(e) => setProfileQuarter(e.target.value)} aria-label="Profile quarter">
+          {(() => {
+            const y = Number(thisQuarter().slice(0, 4));
+            const qs: string[] = [];
+            for (let yr = y + 1; yr >= y - 2; yr--) for (let q = 4; q >= 1; q--) qs.push(`${yr}-Q${q}`);
+            return qs.map((q) => <option key={q} value={q}>{q}</option>);
+          })()}
+        </select>
+        <span className="text-slate-500">{deptFilter ? departments.find((d) => d.id === deptFilter)?.name : 'All active employees'}:</span>
+        <button type="button" className="hover:underline" onClick={() => setProfileFilter('FINANCIAL_KPI')}><ProfileBadge code="FINANCIAL_KPI" /> <b>{profileCounts.FINANCIAL_KPI}</b></button>
+        <button type="button" className="hover:underline" onClick={() => setProfileFilter('KPI_ONLY')}><ProfileBadge code="KPI_ONLY" /> <b>{profileCounts.KPI_ONLY}</b></button>
+        <button type="button" className="hover:underline" onClick={() => setProfileFilter('NONE')}><ProfileBadge code={null} /> <b>{profileCounts.NONE}</b></button>
+        <span className="text-[11.5px] text-slate-400">Set per person with the profile badge. {me?.isAdminHr ? '' : 'Only Admin and HR can change it.'}</span>
+      </div>
 
       {noAccount.length > 0 && (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5">
@@ -288,6 +346,9 @@ export default function UsersTab() {
                   {e.kpiCount > 0 && (
                     <span className="badge bg-red-100 text-red-700">{e.kpiCount} KPIs, cannot submit</span>
                   )}
+                  <button type="button" onClick={() => setProfileFor(e.employeeId)} title="Performance profile">
+                    <ProfileBadge code={profileCode(e.employeeId)} />
+                  </button>
                   {can('users.create') && (
                     <button
                       className="btn-primary btn-xs ml-auto"
@@ -382,6 +443,9 @@ export default function UsersTab() {
                   ) : u.systemRole.replace(/_/g, ' ')}
                 </span>
               </div>
+              {u.employeeProfileId && (
+                <div className="field"><span className="field-label">Profile</span><span className="field-value"><button type="button" onClick={() => setProfileFor(u.employeeId)}><ProfileBadge code={profileCode(u.employeeId)} /></button></span></div>
+              )}
               <div className="field"><span className="field-label">Last login</span><span className="field-value">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleDateString() : 'Never'}</span></div>
             </div>
             <div className="flex gap-1.5 mt-2.5">{actions(u)}</div>
@@ -404,7 +468,7 @@ export default function UsersTab() {
 
       {/* Desktop table */}
       <div className="hidden md:block card table-scroll">
-        <table className="w-full min-w-[900px]">
+        <table className="w-full min-w-[1000px]">
           <thead className="bg-slate-50">
             <tr>
               <th className="table-th">Employee ID</th>
@@ -413,6 +477,7 @@ export default function UsersTab() {
               <th className="table-th">Role</th>
               <th className="table-th">Department</th>
               <th className="table-th">Brand</th>
+              <th className="table-th">Profile</th>
               <th className="table-th">Status</th>
               <th className="table-th">Last Login</th>
               <th className="table-th">Actions</th>
@@ -439,6 +504,13 @@ export default function UsersTab() {
                     <span className="badge bg-amber-100 text-amber-700" title={u.departmentId ? 'The department is not linked to a brand' : 'No department'}>No brand</span>
                   )}
                 </td>
+                <td className="table-td">
+                  {u.employeeProfileId ? (
+                    <button type="button" onClick={() => setProfileFor(u.employeeId)} title={profileOf.get(u.employeeId)?.effectiveQuarter ? `From ${profileOf.get(u.employeeId)?.effectiveQuarter}` : 'Not set'}>
+                      <ProfileBadge code={profileCode(u.employeeId)} />
+                    </button>
+                  ) : <span className="text-xs text-slate-300">—</span>}
+                </td>
                 <td className="table-td">{statusBadges(u)}</td>
                 <td className="table-td text-xs">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleDateString() : 'Never'}</td>
                 <td className="table-td whitespace-nowrap space-x-1">{actions(u)}</td>
@@ -447,6 +519,10 @@ export default function UsersTab() {
           </tbody>
         </table>
       </div>
+
+      {profileFor && (
+        <PerformanceProfileModal employeeId={profileFor} onClose={() => setProfileFor(null)} onChanged={loadProfiles} />
+      )}
 
       {removing && (
         <ConfirmRemove

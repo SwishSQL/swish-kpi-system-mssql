@@ -22,6 +22,8 @@ export interface Me {
   permissions: string[];
   hasReports: boolean;
   canMenaitechSync?: boolean;
+  /** Admin or HR role: Performance Profiles, scorecard settings, Rewards & Tiers (the APIs re-check). */
+  isAdminHr?: boolean;
   managedDepartmentIds: string[];
   canSwitchDepartments: boolean;
 }

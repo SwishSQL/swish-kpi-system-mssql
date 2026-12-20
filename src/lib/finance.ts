@@ -46,21 +46,26 @@ export interface QuarterResult {
   state: 'NONE' | 'PROVISIONAL' | 'FINAL';
 }
 
+/**
+ * Quarter-to-date achievement of one brand (business rule from Dec 2026): the
+ * plain average of the PUBLISHED months' achievement percentages, each month
+ * counting equally whatever its target - not the ratio of summed actuals to
+ * summed targets. A month counts for a metric only when its percentage exists
+ * (actual and a positive target); unpublished months are left out, never zero;
+ * a real published 0% counts. Not capped at 100%. The same rule as the
+ * Scorecard (src/lib/scorecardPolicy.ts) so every screen agrees.
+ */
 export function quarterResult(rows: FinanceMonth[], quarter: string): QuarterResult {
   const months = new Set(monthsOfQuarter(quarter));
   const pub = rows.filter((r) => months.has(r.month) && r.status === 'PUBLISHED');
-  const sum = (k: 'salesTarget' | 'salesActual' | 'ebitdaTarget' | 'ebitdaActual') =>
-    pub.reduce((s, r) => s + (r[k] ?? 0), 0);
-  // A metric only counts months where both its actual and target exist.
-  const pair = (a: 'salesActual' | 'ebitdaActual', t: 'salesTarget' | 'ebitdaTarget') => {
-    const ok = pub.filter((r) => r[a] != null && r[t] != null);
-    if (!ok.length) return null;
-    return ratio(ok.reduce((s, r) => s + (r[a] as number), 0), ok.reduce((s, r) => s + (r[t] as number), 0));
+  const avg = (a: 'salesActual' | 'ebitdaActual', t: 'salesTarget' | 'ebitdaTarget') => {
+    const pcts = pub.map((r) => ratio(r[a], r[t])).filter((x): x is number => x !== null);
+    if (!pcts.length) return null;
+    return Math.round((pcts.reduce((s, x) => s + x, 0) / pcts.length) * 100) / 100;
   };
-  void sum;
   return {
-    salesPct: pair('salesActual', 'salesTarget'),
-    ebitdaPct: pair('ebitdaActual', 'ebitdaTarget'),
+    salesPct: avg('salesActual', 'salesTarget'),
+    ebitdaPct: avg('ebitdaActual', 'ebitdaTarget'),
     publishedMonths: pub.length,
     state: pub.length === 0 ? 'NONE' : pub.length >= 3 ? 'FINAL' : 'PROVISIONAL',
   };

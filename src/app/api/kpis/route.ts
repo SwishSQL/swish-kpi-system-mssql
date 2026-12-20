@@ -10,6 +10,7 @@ import { loadTeamScope } from '@/lib/teamScope';
 import { PILLAR_CODES } from '@/lib/companies';
 import { applicableAssignmentWhere } from '@/lib/submissions';
 import { makeDeptResolver } from '@/lib/kpiDepartments';
+import { frequencyLabel, directionLabel } from '@/lib/kpiExceptions';
 
 export const dynamic = 'force-dynamic';
 
@@ -130,6 +131,9 @@ export const GET = wrap(async (req: NextRequest) => {
       defaultThreshold: k.defaultThreshold,
       defaultWeight: k.defaultWeight,
       frequency: k.frequency,
+      // Display only: equivalent spellings shown as one label; the stored value is untouched.
+      frequencyLabel: frequencyLabel(k.frequency),
+      direction: directionLabel(k.varianceIndicator),
       responsibleDepartmentId: k.responsibleDepartmentId,
       responsibleDepartmentText: k.responsibleDepartmentText,
       responsibleDepartmentName: k.responsibleDepartment?.name ?? null,

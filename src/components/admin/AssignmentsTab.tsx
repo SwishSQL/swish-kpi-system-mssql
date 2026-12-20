@@ -1,11 +1,13 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, fmt } from '@/lib/clientApi';
 import { useApp } from '@/components/AppContext';
+import { takeAdminDepartmentHint } from '@/lib/adminLinks';
 import BulkUpload from '@/components/admin/BulkUpload';
 import TeamBulkUpload from '@/components/admin/TeamBulkUpload';
-import { PILLARS, pillarLabel } from '@/lib/companies';
+import { PILLARS, pillarLabel, quarterLabel } from '@/lib/companies';
+import type { AssignmentReadinessResult, ReadinessRow } from '@/lib/assignmentReadiness';
 
 const PILLAR_STYLE: Record<string, string> = {
   GROW_PROFITABILITY: 'bg-emerald-100 text-emerald-700',
@@ -77,11 +79,47 @@ function defaultRange(year: number): { from: string; to: string; next: boolean }
 
 const endOfMonthIso = (y: number, month1to12: number) => new Date(Date.UTC(y, month1to12, 0, 23, 59, 59)).toISOString();
 
+/** The quarter the readiness panel opens on: this quarter for this year's plan, Q1 for any other year's. */
+function defaultQuarter(year: number): string {
+  const now = new Date();
+  return year === now.getFullYear() ? `${year}-Q${Math.floor(now.getMonth() / 3) + 1}` : `${year}-Q1`;
+}
+
+type ReadinessFilter = 'ISSUES' | 'NO_KPIS' | 'KPI_COUNT' | 'WEIGHT_TOTAL' | 'PENDING_REVIEW' | 'PROFILE_NOT_SET' | 'READY';
+
+/** Whether a readiness row belongs under the chip picked. */
+function matchesReadiness(r: ReadinessRow, f: ReadinessFilter, countPolicy: boolean): boolean {
+  switch (f) {
+    case 'ISSUES':
+      return r.issues.length > 0;
+    case 'KPI_COUNT':
+      return countPolicy ? r.issues.includes('KPI_COUNT') : r.kpiCountInformational;
+    case 'PROFILE_NOT_SET':
+      return !r.profile;
+    case 'READY':
+      return r.issues.length === 0 && !r.onVacationAllQuarter;
+    default:
+      return r.issues.includes(f);
+  }
+}
+
+const shortMonth = (monthKey: string) => MONTHS[Number(monthKey.slice(5)) - 1]?.slice(0, 3) ?? monthKey;
+
 export default function AssignmentsTab() {
   const { departments, can } = useApp();
   const [year, setYear] = useState(new Date().getFullYear());
   const [deptFilter, setDeptFilter] = useState('');
+  // A shortcut from the Departments tab opens this tab filtered to that department.
+  useEffect(() => { const d = takeAdminDepartmentHint('assignments'); if (d) setDeptFilter(d); }, []);
   const [q, setQ] = useState('');
+  // Quarterly readiness (src/lib/assignmentReadiness.ts) - read-only.
+  const [quarter, setQuarter] = useState(() => defaultQuarter(new Date().getFullYear()));
+  const [readiness, setReadiness] = useState<AssignmentReadinessResult | null>(null);
+  const [readinessError, setReadinessError] = useState('');
+  const [readinessFilter, setReadinessFilter] = useState<ReadinessFilter>('ISSUES');
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  // One person picked from the readiness list: the table below shows only them.
+  const [personFilter, setPersonFilter] = useState<{ id: string; name: string } | null>(null);
   const [rows, setRows] = useState<any[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [canReviewEdits, setCanReviewEdits] = useState(false);
@@ -245,7 +283,7 @@ export default function AssignmentsTab() {
     }
   }
 
-  const load = useCallback(() => {
+  const loadRows = useCallback(() => {
     const params = new URLSearchParams({ year: String(year) });
     if (deptFilter) params.set('departmentId', deptFilter);
     if (q) params.set('q', q);
@@ -254,10 +292,40 @@ export default function AssignmentsTab() {
       .catch((e) => setMsg(e.message));
   }, [year, deptFilter, q]);
 
+  // Only the latest request may land, so a slow answer for a quarter or
+  // department no longer on screen never overwrites the current one.
+  const readinessSeq = useRef(0);
+  const loadReadiness = useCallback(() => {
+    const params = new URLSearchParams({ quarter });
+    if (deptFilter) params.set('departmentId', deptFilter);
+    const seq = ++readinessSeq.current;
+    setReadinessError('');
+    api(`/api/assignments/readiness?${params}`)
+      .then((r) => {
+        if (seq === readinessSeq.current) setReadiness(r);
+      })
+      .catch((e) => {
+        if (seq !== readinessSeq.current) return;
+        setReadiness(null);
+        setReadinessError(e.message);
+      });
+  }, [quarter, deptFilter]);
+
+  // After any change (assign, edit, extend, unassign, import...) both the
+  // list and the readiness are re-read; typing a search only re-reads the list.
+  const load = useCallback(() => {
+    loadRows();
+    loadReadiness();
+  }, [loadRows, loadReadiness]);
+
   useEffect(() => {
-    const t = setTimeout(load, 250);
+    const t = setTimeout(loadRows, 250);
     return () => clearTimeout(t);
-  }, [load]);
+  }, [loadRows]);
+
+  useEffect(() => {
+    loadReadiness();
+  }, [loadReadiness]);
 
   useEffect(() => {
     // The server already scopes this to a department head's own department;
@@ -297,12 +365,13 @@ export default function AssignmentsTab() {
       .sort((a, b) => (a.id === '_none' ? 1 : b.id === '_none' ? -1 : a.name.localeCompare(b.name)));
   }, [rows]);
   // Someone who sees one department (a department head) goes straight to its list.
-  const showOverview = !deptFilter && !q && !listAll && !pillarFilter && !companyFilter && deptCards.length > 1;
+  const showOverview = !deptFilter && !q && !listAll && !pillarFilter && !companyFilter && !personFilter && deptCards.length > 1;
 
   const shownRows = useMemo(
     () =>
       rows
         .filter((a) => {
+          if (personFilter && a.employeeProfileId !== personFilter.id) return false;
           if (pillarFilter === 'none' ? !!a.strategicPillar : pillarFilter && a.strategicPillar !== pillarFilter) return false;
           if (companyFilter === 'none' ? !!a.companyId : companyFilter && a.companyId !== companyFilter) return false;
           return true;
@@ -316,7 +385,7 @@ export default function AssignmentsTab() {
           return dx === dy ? x.i - y.i : dx.localeCompare(dy);
         })
         .map(({ a }) => a),
-    [rows, pillarFilter, companyFilter]
+    [rows, pillarFilter, companyFilter, personFilter]
   );
 
   const kpiById = useMemo(() => new Map(kpis.map((k) => [k.id, k])), [kpis]);
@@ -537,6 +606,7 @@ export default function AssignmentsTab() {
         <select className="input" value={year} onChange={(e) => {
           const y = Number(e.target.value);
           setYear(y);
+          setQuarter(defaultQuarter(y));
           setFromMonth(defaultRange(y).from);
           setToMonth(defaultRange(y).to);
           setToNext(defaultRange(y).next);
@@ -545,7 +615,7 @@ export default function AssignmentsTab() {
             <option key={y} value={y}>{y}</option>
           ))}
         </select>
-        <select className="input" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+        <select className="input" value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); setPersonFilter(null); }}>
           <option value="">All departments</option>
           {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
@@ -773,6 +843,30 @@ export default function AssignmentsTab() {
         </form>
       )}
 
+      <ReadinessPanel
+        year={year}
+        quarter={quarter}
+        setQuarter={setQuarter}
+        readiness={readiness}
+        error={readinessError}
+        scopeLabel={deptFilter ? deptName || 'This department' : 'All departments'}
+        filter={readinessFilter}
+        setFilter={setReadinessFilter}
+        open={readinessOpen}
+        setOpen={setReadinessOpen}
+        selectedId={personFilter?.id ?? null}
+        onPick={(r) => {
+          if (personFilter?.id === r.employeeProfileId) {
+            setPersonFilter(null);
+            return;
+          }
+          // The search box would otherwise hide them; the department filter
+          // already matches, since the panel follows it.
+          setQ('');
+          setPersonFilter({ id: r.employeeProfileId, name: r.fullName });
+        }}
+      />
+
       {showOverview && (
         <div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[12px] text-slate-500">
@@ -825,15 +919,30 @@ export default function AssignmentsTab() {
         </div>
       )}
 
-      {!showOverview && (deptFilter || listAll) && (
+      {!showOverview && (deptFilter || listAll || personFilter) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setListAll(false); }}>
+          <button className="text-[12px] text-brand-600 hover:underline" onClick={() => { setDeptFilter(''); setListAll(false); setPersonFilter(null); }}>
             ← All departments
           </button>
           <span className="text-[15px] font-semibold text-slate-800">{deptFilter ? deptName || 'Department' : 'All assignments'}</span>
           <span className="text-[12px] text-slate-500">
             {new Set(shownRows.map((a) => a.employeeProfileId)).size} employees · {shownRows.length} KPI assignments
           </span>
+          {personFilter && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 text-brand-700 px-2.5 py-0.5 text-[12px]">
+              Only {personFilter.name}
+              <button type="button" className="hover:underline" onClick={() => setPersonFilter(null)} aria-label="Show everyone again">
+                ✕
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
+      {!showOverview && personFilter && shownRows.length === 0 && (
+        <div className="card p-6 text-center text-sm text-slate-400">
+          {personFilter.name} has no KPI assignments in {year}
+          {pillarFilter || companyFilter ? ' that match the filters above' : ''}.
         </div>
       )}
 
@@ -850,7 +959,12 @@ export default function AssignmentsTab() {
               <th className="table-th">Target</th>
               <th className="table-th">Thresh.</th>
               <th className="table-th">Wt%</th>
-              <th className="table-th">Total Wt</th>
+              <th
+                className="table-th"
+                title={`Every active weight in ${year} added together - a KPI that runs only part of the year still counts. Quarterly readiness above checks each month on its own.`}
+              >
+                Total Wt
+              </th>
               <th className="table-th">Freq</th>
               <th className="table-th">Months</th>
               <th className="table-th">Status</th>
@@ -911,7 +1025,12 @@ export default function AssignmentsTab() {
                   </span>
                   <PillarMix mix={a.employeePillarWeights ?? {}} />
                 </td>
-                <td className="table-td text-xs">{a.frequency}</td>
+                <td
+                  className="table-td text-xs"
+                  title={a.frequencyLabel && a.frequency !== a.frequencyLabel ? `Stored as: ${a.frequency}` : undefined}
+                >
+                  {a.frequencyLabel ?? a.frequency}
+                </td>
                 <td className="table-td text-xs whitespace-nowrap">{monthRange(a)}</td>
                 <td className="table-td">
                   <span className={`badge ${a.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
@@ -1175,6 +1294,236 @@ export default function AssignmentsTab() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Read-only quarterly readiness: who has no KPIs, a count other than the
+ * policy's five (judged from 2027; shown for information before), weights
+ * that do not total 100 in some month, or an assignment waiting on review -
+ * with the Performance Profile beside each person for reference. Picking a
+ * person narrows the assignments table to them. Nothing here changes any
+ * assignment.
+ */
+function ReadinessPanel({
+  year,
+  quarter,
+  setQuarter,
+  readiness,
+  error,
+  scopeLabel,
+  filter,
+  setFilter,
+  open,
+  setOpen,
+  selectedId,
+  onPick,
+}: {
+  year: number;
+  quarter: string;
+  setQuarter: (q: string) => void;
+  readiness: AssignmentReadinessResult | null;
+  error: string;
+  scopeLabel: string;
+  filter: ReadinessFilter;
+  setFilter: (f: ReadinessFilter) => void;
+  open: boolean;
+  setOpen: (v: boolean) => void;
+  selectedId: string | null;
+  onPick: (r: ReadinessRow) => void;
+}) {
+  const quarters = [1, 2, 3, 4].map((n) => `${year}-Q${n}`);
+  const r = readiness && readiness.quarter === quarter ? readiness : null;
+  const policy = r?.countPolicyApplies ?? Number(quarter.slice(0, 4)) >= 2027;
+  const required = r?.requiredKpiCount ?? 5;
+  const c = r?.counts;
+  const needsAttention = r ? r.rows.filter((x) => x.issues.length > 0).length : 0;
+
+  const chips: { f: ReadinessFilter; label: string; n: number; tone: 'warn' | 'info' | 'ok'; hint: string }[] = c
+    ? [
+        { f: 'ISSUES', label: 'Needs attention', n: needsAttention, tone: 'warn', hint: 'Anyone with at least one of the checks below.' },
+        { f: 'NO_KPIS', label: 'No KPIs', n: c.noKpis, tone: 'warn', hint: 'Active, not on vacation, and nothing due in any month of the quarter.' },
+        {
+          f: 'KPI_COUNT',
+          label: policy ? `KPIs ≠ ${required}` : `KPIs ≠ ${required} (info)`,
+          n: policy ? c.kpiCount : c.kpiCountInformational,
+          tone: policy ? 'warn' : 'info',
+          hint: policy
+            ? `Some month of the quarter holds a number of KPIs other than ${required}. No approved-exception record exists in the system, so any agreed exception still shows here.`
+            : `The ${required}-KPI rule applies from ${r?.policyFromYear ?? 2027}; for this quarter the counts are shown for information only.`,
+        },
+        { f: 'WEIGHT_TOTAL', label: 'Weights ≠ 100%', n: c.weightTotal, tone: 'warn', hint: 'Judged month by month, the way the Submissions screen does - not the year total.' },
+        { f: 'PENDING_REVIEW', label: 'Pending review', n: c.pendingReview, tone: 'warn', hint: 'An edit awaiting Compliance review, or a KPI whose proposal is still awaiting approval.' },
+        { f: 'PROFILE_NOT_SET', label: 'Profile not set', n: c.profileNotSet, tone: 'info', hint: 'No Performance Profile in force this quarter. For reference only - the profile is not an individual KPI.' },
+        { f: 'READY', label: 'Ready', n: c.ready, tone: 'ok', hint: 'None of the checks apply.' },
+      ]
+    : [];
+  const list = r ? r.rows.filter((x) => matchesReadiness(x, filter, policy)) : [];
+
+  return (
+    <div className="card px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[12px] font-semibold text-slate-700">Quarterly readiness</span>
+        <select className="input !py-1 !text-[12px]" value={quarter} onChange={(e) => setQuarter(e.target.value)} aria-label="Quarter">
+          {quarters.map((q) => (
+            <option key={q} value={q}>{quarterLabel(q)}</option>
+          ))}
+        </select>
+        <span className="text-[11.5px] text-slate-400">
+          {scopeLabel}
+          {c ? ` · ${c.employees} active employee${c.employees === 1 ? '' : 's'}` : ''} · review only
+        </span>
+        {chips.map((chip) => {
+          const on = open && filter === chip.f;
+          return (
+            <button
+              key={chip.f}
+              type="button"
+              title={chip.hint}
+              aria-pressed={on}
+              onClick={() => {
+                if (on) setOpen(false);
+                else {
+                  setFilter(chip.f);
+                  setOpen(true);
+                }
+              }}
+              className={`rounded-full border px-2.5 py-0.5 text-[12px] transition ${
+                on
+                  ? 'border-brand-500 bg-brand-50 text-brand-700'
+                  : chip.n === 0
+                    ? 'border-slate-200 bg-white text-slate-400 hover:border-slate-300'
+                    : chip.tone === 'warn'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800 hover:border-amber-400'
+                      : chip.tone === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-400'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              {chip.label} <b className="tabular-nums">{chip.n}</b>
+            </button>
+          );
+        })}
+        {!r && !error && <span className="text-[11.5px] text-slate-400">Loading…</span>}
+        <div className="flex-1" />
+        {r && (
+          <button type="button" className="text-[12px] text-brand-600 hover:underline" onClick={() => setOpen(!open)}>
+            {open ? 'Hide list' : 'Show list'}
+          </button>
+        )}
+      </div>
+      {error && <div className="mt-1.5 text-[12px] text-red-600">{error}</div>}
+      {r && !policy && (
+        <p className="mt-1 text-[11px] text-slate-400">
+          The {required}-KPI rule applies from {r.policyFromYear}; for {r.quarterLabel} a count other than {required} is
+          shown for information, not as a problem.
+        </p>
+      )}
+
+      {r && open && (
+        <div className="mt-2">
+          {list.length === 0 ? (
+            <div className="px-3 py-4 text-center text-[13px] text-slate-400">No one falls under this check in {r.quarterLabel}.</div>
+          ) : (
+            <div className="max-h-80 overflow-auto rounded-md border border-slate-200">
+              <table className="w-full min-w-[820px]">
+                <thead className="bg-slate-50 sticky top-0">
+                  <tr>
+                    <th className="table-th">Employee</th>
+                    <th className="table-th">Department</th>
+                    <th className="table-th" title="Performance Profile in force this quarter - for reference, not an individual KPI">Profile</th>
+                    <th className="table-th">KPIs due</th>
+                    <th className="table-th">Weight total</th>
+                    <th className="table-th">Checks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.map((x) => (
+                    <tr
+                      key={x.employeeProfileId}
+                      className={`border-t border-slate-100 cursor-pointer hover:bg-slate-50 ${selectedId === x.employeeProfileId ? 'bg-brand-50' : ''}`}
+                      title={selectedId === x.employeeProfileId ? 'Show everyone again' : `Show only ${x.fullName}'s assignments below`}
+                      onClick={() => onPick(x)}
+                    >
+                      <td className="table-td">
+                        <div className="font-medium text-[13px]">{x.fullName}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">{x.employeeId}</div>
+                      </td>
+                      <td className="table-td text-xs">{x.departmentName ?? '—'}</td>
+                      <td className="table-td text-xs">
+                        {x.profile ? (
+                          <span title={`In force from ${quarterLabel(x.profile.effectiveQuarter)}`}>{x.profile.label}</span>
+                        ) : (
+                          <span className="text-slate-400">Not set</span>
+                        )}
+                      </td>
+                      <td className="table-td text-xs whitespace-nowrap">
+                        {x.months.map((m, i) => (
+                          <span key={m.month} className={i > 0 ? 'ml-2' : ''}>
+                            <span className="text-slate-400">{shortMonth(m.month)}</span>{' '}
+                            {m.onVacation ? (
+                              <span className="text-slate-400">away</span>
+                            ) : (
+                              <b className={m.kpiCount === required ? 'text-slate-700' : policy ? 'text-amber-700' : 'text-slate-600'}>{m.kpiCount}</b>
+                            )}
+                          </span>
+                        ))}
+                      </td>
+                      <td className="table-td text-xs whitespace-nowrap">
+                        {x.months.map((m, i) => (
+                          <span key={m.month} className={i > 0 ? 'ml-2' : ''}>
+                            <span className="text-slate-400">{shortMonth(m.month)}</span>{' '}
+                            {m.onVacation || m.kpiCount === 0 ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <b className={Math.abs(m.weightTotal - 100) < 0.001 ? 'text-slate-700' : 'text-amber-700'}>{fmt(m.weightTotal)}%</b>
+                            )}
+                          </span>
+                        ))}
+                      </td>
+                      <td className="table-td text-xs">
+                        <span className="flex flex-wrap gap-1">
+                          {x.onVacationAllQuarter && <span className="badge bg-slate-100 text-slate-500">On vacation all quarter</span>}
+                          {x.issues.includes('NO_KPIS') && <span className="badge bg-amber-100 text-amber-700">No KPIs</span>}
+                          {x.issues.includes('KPI_COUNT') && <span className="badge bg-amber-100 text-amber-700">KPIs ≠ {required}</span>}
+                          {x.kpiCountInformational && <span className="badge bg-slate-100 text-slate-600">KPIs ≠ {required} (info)</span>}
+                          {x.issues.includes('WEIGHT_TOTAL') && (
+                            <span className="badge bg-amber-100 text-amber-700" title={x.weightOffMonths.map((w) => `${shortMonth(w.month)} ${fmt(w.total)}%`).join(', ')}>
+                              Weights ≠ 100%
+                            </span>
+                          )}
+                          {x.issues.includes('PENDING_REVIEW') && (
+                            <span
+                              className="badge bg-amber-100 text-amber-700"
+                              title={[
+                                x.pendingEditCount ? `${x.pendingEditCount} edit${x.pendingEditCount === 1 ? '' : 's'} awaiting Compliance review` : '',
+                                x.pendingKpiApprovalCount ? `${x.pendingKpiApprovalCount} KPI${x.pendingKpiApprovalCount === 1 ? '' : 's'} awaiting approval` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            >
+                              Pending review
+                            </span>
+                          )}
+                          {x.issues.length === 0 && !x.onVacationAllQuarter && (
+                            <span className="badge bg-emerald-100 text-emerald-700">Ready</span>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="mt-1.5 text-[11px] leading-snug text-slate-400">
+            KPIs and weights per month follow exactly what the Submissions screen asks for (approved KPIs, effective
+            months, vacation excluded). Click a person to see their assignments below. Performance Profile is shown for
+            reference only; Sales and EBITDA are not individual KPIs and are never counted here.
+          </p>
         </div>
       )}
     </div>

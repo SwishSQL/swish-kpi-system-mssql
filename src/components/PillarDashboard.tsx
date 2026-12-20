@@ -110,7 +110,7 @@ export default function PillarDashboard() {
   return (
     <section className="card p-4 space-y-3">
       <div className="flex flex-wrap items-end gap-3">
-        <div className="mr-auto"><h2 className="font-semibold text-slate-800">Strategic pillars</h2><div className="text-xs text-slate-500">Approved results only · click a pillar to drill down</div></div>
+        <div className="mr-auto"><h2 className="font-semibold text-slate-800">Strategic pillars</h2><div className="text-xs text-slate-500">Approved results only · click a pillar to drill down · coverage: see Reporting completeness above</div></div>
         <select className="input" value={year} onChange={(e) => setYear(Number(e.target.value))}>{[year - 2, year - 1, year, year + 1].filter((v, i, a) => a.indexOf(v) === i).map((y) => <option key={y}>{y}</option>)}</select>
         <div className="flex gap-1">{[1, 2, 3, 4].map((n) => <button key={n} className={n === quarter ? 'btn-primary btn-xs' : 'btn-secondary btn-xs'} onClick={() => setQuarter(n)}>Q{n}</button>)}</div>
         <select className="input" value={company} onChange={(e) => { setCompany(e.target.value); setDept(''); setEmp(''); }}>

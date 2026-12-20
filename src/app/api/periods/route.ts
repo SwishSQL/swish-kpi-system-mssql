@@ -15,12 +15,26 @@ export const GET = wrap(async (req: NextRequest) => {
   return NextResponse.json({ periods, canManage: ctx.perms.has('periods.manage') });
 });
 
+const optionalDate = z.string().nullable().optional();
+
 const createSchema = z.object({
   month: z.number().int().min(1).max(12),
   year: z.number().int().min(2000).max(2100),
-  deadlineAt: z.string().nullable().optional(),
-  gracePeriodEndsAt: z.string().nullable().optional(),
+  deadlineAt: optionalDate,
+  gracePeriodEndsAt: optionalDate,
+  // Approval-stage deadlines: reference dates for reviewers, never a block.
+  lineManagerDeadlineAt: optionalDate,
+  departmentManagerDeadlineAt: optionalDate,
+  complianceDeadlineAt: optionalDate,
 });
+
+/** A date sent by the form, or null; a value that is not a date is refused rather than stored as garbage. */
+function parsePeriodDate(v: string | null | undefined, label: string): Date | null {
+  if (!v) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) throw new ApiError(400, `${label} is not a valid date.`);
+  return d;
+}
 
 export const POST = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
@@ -38,8 +52,11 @@ export const POST = wrap(async (req: NextRequest) => {
       year: body.year,
       status: 'OPEN',
       opensAt: new Date(),
-      deadlineAt: body.deadlineAt ? new Date(body.deadlineAt) : null,
-      gracePeriodEndsAt: body.gracePeriodEndsAt ? new Date(body.gracePeriodEndsAt) : null,
+      deadlineAt: parsePeriodDate(body.deadlineAt, 'The submission deadline'),
+      gracePeriodEndsAt: parsePeriodDate(body.gracePeriodEndsAt, 'Grace until'),
+      lineManagerDeadlineAt: parsePeriodDate(body.lineManagerDeadlineAt, 'The line-manager approval deadline'),
+      departmentManagerDeadlineAt: parsePeriodDate(body.departmentManagerDeadlineAt, 'The department-manager approval deadline'),
+      complianceDeadlineAt: parsePeriodDate(body.complianceDeadlineAt, 'The compliance review deadline'),
     },
   });
   await logAudit(db, {

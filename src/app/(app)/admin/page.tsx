@@ -14,6 +14,8 @@ import PermissionsTab from '@/components/admin/PermissionsTab';
 import ImportTab from '@/components/admin/ImportTab';
 import AuditTab from '@/components/admin/AuditTab';
 import MenaitechTab from '@/components/admin/MenaitechTab';
+import ControlCenterTab from '@/components/admin/ControlCenterTab';
+import RewardsTab from '@/components/admin/RewardsTab';
 
 export default function AdminPage() {
   const { me, can, adminTab } = useApp();
@@ -32,6 +34,9 @@ export default function AdminPage() {
         { key: 'permissions', show: can('permissions.manage'), el: <PermissionsTab /> },
         { key: 'import', show: can('imports.run'), el: <ImportTab /> },
         { key: 'audit', show: can('audit_logs.view'), el: <AuditTab /> },
+        { key: 'control', show: can('dashboards.view_all'), el: <ControlCenterTab /> },
+        // Display only; every Rewards & Tiers route checks the Admin/HR role itself.
+        { key: 'rewards', show: !!me?.isAdminHr, el: <RewardsTab /> },
         // Display only; the API behind it re-checks the email on every call.
         { key: 'menaitech', show: !!me?.canMenaitechSync, el: <MenaitechTab /> },
       ].filter((t) => t.show),

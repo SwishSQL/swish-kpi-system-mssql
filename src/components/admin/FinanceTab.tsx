@@ -246,7 +246,7 @@ export default function FinanceTab() {
               </table>
             </div>
             <p className="text-[11px] text-slate-400 mt-1">
-              Quarterly achievement = sum of published monthly actuals ÷ sum of their matching targets. Monthly percentages are never averaged.
+              Quarterly achievement = the average of the published monthly achievement percentages, each month counting equally (an unpublished month is left out, never zero). Not capped at 100%.
             </p>
           </div>
         </>

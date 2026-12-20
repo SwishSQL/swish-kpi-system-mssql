@@ -35,7 +35,8 @@ export default function Topbar() {
   const ADMIN_TITLES: Record<string, string> = {
     users: 'Users', companies: 'Brands', finance: 'Financial Submissions', departments: 'Departments', hierarchy: 'Reporting Hierarchy',
     kpis: 'KPI Library', assignments: 'KPI Assignments', periods: 'Submission Periods',
-    permissions: 'Permissions', import: 'Import Data', audit: 'Audit Log',
+    permissions: 'Permissions', import: 'Import Data', audit: 'Audit Log', menaitech: 'Menaitech Sync',
+    control: 'Compliance Control Center', rewards: 'Rewards & Tiers',
   };
   const title =
     pathname === '/admin'
