@@ -5,7 +5,8 @@
  * Only the submission deadline and grace period gate anything (see
  * periodIsEditable in submissions.ts). The three approval-stage deadlines are
  * reference dates for reviewers - display and overdue flags only, they never
- * block an approval. There is no HR acknowledgement stage in the workflow.
+ * block an approval. HR acknowledges approved results in its own time, without a
+ * deadline.
  */
 
 export type PeriodDateKey =
@@ -24,8 +25,8 @@ export interface ScheduleStep {
   label: string;
   /** Who the date is for. */
   owner: string;
-  /** Shown instead of a date when the step is not part of the workflow at all. */
-  notInWorkflow?: string;
+  /** Shown instead of a date for a step that has none. */
+  noDate?: string;
 }
 
 /** In the order a month runs through them. */
@@ -36,7 +37,7 @@ export const SCHEDULE_STEPS: ScheduleStep[] = [
   { key: 'lineManagerDeadlineAt', label: 'Line-manager approval', owner: 'Direct managers' },
   { key: 'departmentManagerDeadlineAt', label: 'Department-manager approval', owner: 'Department managers' },
   { key: 'complianceDeadlineAt', label: 'Compliance review', owner: 'Compliance' },
-  { key: null, label: 'HR acknowledgement', owner: 'HR', notInWorkflow: 'Not part of the current workflow' },
+  { key: null, label: 'HR acknowledgement', owner: 'HR', noDate: 'After Compliance approval' },
   { key: 'lockedAt', label: 'Locked', owner: 'Administrator' },
 ];
 

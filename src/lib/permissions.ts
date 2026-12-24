@@ -44,6 +44,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { code: 'submissions.view_all', name: 'View all submissions', description: 'View all results company-wide' },
   { code: 'submissions.submit_all', name: 'Submit for anyone', description: 'Submit/update results for any employee' },
   { code: 'submissions.send_reminders', name: 'Send KPI Submission Reminders', description: 'Email department managers the list of employees who have not completed their KPI submissions' },
+  { code: 'submissions.hr_acknowledge', name: 'Acknowledge KPI submissions (HR)', description: 'Record the HR acknowledgement of results Compliance has approved, for one employee or a whole department (includes viewing all submissions)' },
   { code: 'dashboards.view_own', name: 'View own dashboard', description: 'Personal dashboard' },
   { code: 'dashboards.view_team', name: 'View team dashboard', description: 'Team dashboard' },
   { code: 'dashboards.view_department', name: 'View department dashboard', description: 'Department dashboard' },
@@ -91,6 +92,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SystemRole, string[]> = {
   ],
   HR_ADMIN: [
     ...EMPLOYEE_BASE,
+    'submissions.hr_acknowledge',
     'users.view',
     'users.create',
     'users.update',

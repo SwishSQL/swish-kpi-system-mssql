@@ -7,6 +7,7 @@ import { logAudit } from '@/lib/audit';
 import { monthBounds } from '@/lib/submissions';
 import { shiftMonth, STAGE_LABEL, Stage } from '@/lib/approvals';
 import { refreshMonthStage } from '@/lib/kpiApproval';
+import { recordCleared, trailKpi } from '@/lib/kpiTrail';
 
 export const dynamic = 'force-dynamic';
 
@@ -150,6 +151,9 @@ export const POST = wrap(async (req: NextRequest, { params }: { params: { id: st
       // Drafts in months the KPI no longer applies to are leftover upload
       // state; recorded results reach here only once the caller confirmed
       // withdrawing them, and are snapshotted in the audit entry below.
+      for (const r of recorded) {
+        await recordCleared(tx, trailKpi(r, assignment.kpi.kpiCode), { userId: ctx.user.id, name: ctx.user.fullName }, r.actualResult);
+      }
       await tx.kpiSubmission.deleteMany({
         where: { kpiAssignmentId: assignment.id, submissionMonth: { gte: body.effectiveMonth } },
       });

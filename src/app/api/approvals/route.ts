@@ -7,7 +7,6 @@ import {
   authorityOver,
   actionableLevel,
   nextStageFor,
-  getChainShape,
   STAGE_LABEL,
   Stage,
   Level,
@@ -15,6 +14,7 @@ import {
 import { logAudit } from '@/lib/audit';
 import { notifyUsers, complianceUserIds, managerUserIdsFor, submissionLink } from '@/lib/notify';
 import { refreshMonthStage } from '@/lib/kpiApproval';
+import { recordPassedStages, reviewActors, trailKpi } from '@/lib/kpiTrail';
 
 export const dynamic = 'force-dynamic';
 
@@ -99,16 +99,8 @@ export const POST = wrap(async (req: NextRequest) => {
   if (!approval) throw new ApiError(404, 'Nothing has been submitted for this employee and month.');
   if (approval.stage === 'APPROVED') throw new ApiError(409, 'This month is already fully approved.');
 
-  const [authority, rows] = await Promise.all([
-    authorityOver(
-      {
-        profileId: ctx.profile?.id ?? null,
-        employeeId: ctx.profile?.employeeId ?? null,
-        systemRole: ctx.user.systemRole,
-        perms: ctx.perms,
-      },
-      approval.employeeProfileId
-    ),
+  const [reviewers, rows] = await Promise.all([
+    reviewActors(ctx, [approval.employeeProfileId]),
     db.kpiSubmission.findMany({
       where: {
         employeeProfileId: approval.employeeProfileId,
@@ -120,8 +112,9 @@ export const POST = wrap(async (req: NextRequest) => {
     }),
   ]);
 
+  const reviewer = reviewers.get(approval.employeeProfileId)!;
   const actionable = rows
-    .map((r) => ({ row: r, level: actionableLevel(authority.levels, r.stage as Stage) }))
+    .map((r) => ({ row: r, level: actionableLevel(reviewer.authority.levels, r.stage as Stage) }))
     .filter((x): x is { row: (typeof rows)[number]; level: Level } => x.level !== null);
 
   if (actionable.length === 0) {
@@ -145,8 +138,7 @@ export const POST = wrap(async (req: NextRequest) => {
   // Read-only lookups run in parallel and outside the transaction, so it holds
   // its locks only for the writes. The recipient lists are fetched up front
   // because the next stage is only known inside the transaction.
-  const [shape, complianceIds, managerIds] = await Promise.all([
-    getChainShape(approval.employeeProfileId),
+  const [complianceIds, managerIds] = await Promise.all([
     complianceUserIds(),
     managerUserIdsFor(approval.employeeProfileId),
   ]);
@@ -154,9 +146,10 @@ export const POST = wrap(async (req: NextRequest) => {
 
   await db.$transaction(async (tx) => {
     for (const { row, level } of actionable) {
-      const rowNext = nextStageFor(level, shape);
-      await tx.kpiSubmission.update({
-        where: { id: row.id },
+      const kpiCode = row.kpiAssignment.kpi.kpiCode;
+      const rowNext = nextStageFor(level, reviewer.shape);
+      const moved = await tx.kpiSubmission.updateMany({
+        where: { id: row.id, stage: row.stage, submissionStatus: row.submissionStatus, cycle: row.cycle },
         data: {
           stage: rowNext,
           ...(rowNext === 'APPROVED'
@@ -166,13 +159,17 @@ export const POST = wrap(async (req: NextRequest) => {
               : {}),
         },
       });
+      if (moved.count === 0) {
+        throw new ApiError(409, `${kpiCode} was changed by someone else in the meantime. Refresh and try again.`);
+      }
+      await recordPassedStages(tx, trailKpi(row, kpiCode), reviewer, row.stage as Stage, rowNext, level);
       await tx.approvalEvent.create({
         data: {
           approvalId: approval.id,
           action: 'APPROVED',
           stage: rowNext,
           kpiSubmissionId: row.id,
-          kpiCode: row.kpiAssignment.kpi.kpiCode,
+          kpiCode,
           userId: ctx.user.id,
           comment: body.comment ?? '',
         },
@@ -225,7 +222,7 @@ export const POST = wrap(async (req: NextRequest) => {
         link: submissionLink(body.month, approval.employeeProfileId),
       });
     }
-  });
+  }, { timeout: 30000 });
 
   return NextResponse.json({ ok: true, stage: nextStage, stageLabel: STAGE_LABEL[nextStage] });
 });

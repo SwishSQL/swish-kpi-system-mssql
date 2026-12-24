@@ -6,6 +6,8 @@ import { getFile, deleteFile, inlineContentType } from '@/lib/storage';
 import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { authorityOver, getChainShape, employeeMayEdit } from '@/lib/approvals';
+import { reviewActors } from '@/lib/kpiTrail';
+import { isOpenKpi, mayWorkOnOpenKpi } from '@/lib/kpiWorkflow';
 
 export const dynamic = 'force-dynamic';
 
@@ -83,7 +85,14 @@ export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: 
   }
   const period = await getPeriod(attachment.submission.submissionMonth);
   const editable = periodIsEditable(period);
-  if (!editable.editable) throw new ApiError(409, editable.reason || 'This month is not editable.');
+  // A rejected KPI is correctable whatever has become of its month.
+  let open = false;
+  if (attachment.kind !== 'REVIEW' && isOpenKpi(attachment.submission)) {
+    const pid = attachment.submission.employeeProfileId;
+    const actor = (await reviewActors(ctx, [pid])).get(pid);
+    open = !!actor && mayWorkOnOpenKpi(actor.isOwner, actor.facts, actor.isAdmin);
+  }
+  if (!editable.editable && !open) throw new ApiError(409, editable.reason || 'This month is not editable.');
 
   await db.$transaction(async (tx) => {
     await tx.attachment.delete({ where: { id: attachment.id } });

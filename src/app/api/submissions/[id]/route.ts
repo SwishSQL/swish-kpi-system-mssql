@@ -3,52 +3,31 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { canAccessProfile } from '@/lib/access';
-import { getPeriod, periodIsEditable, configForMonth } from '@/lib/submissions';
+import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
-import { computeScore, performanceStatus, weightedScore, normalizeManualInput } from '@/lib/scoring';
+import { normalizeManualInput } from '@/lib/scoring';
 import { refreshMonthStage, submissionWithContext } from '@/lib/kpiApproval';
-import {
-  authorityOver,
-  actionableLevel,
-  entryStage,
-  getChainShape,
-  employeeMayEdit,
-  monthKey,
-  monthWithinWindow,
-  STAGE_LABEL,
-  Stage,
-} from '@/lib/approvals';
+import { saveEdit } from '@/lib/kpiEntry';
+import { recordCleared, reviewActors, trailKpi } from '@/lib/kpiTrail';
+import { editRefusal, isOpenKpi } from '@/lib/kpiWorkflow';
+import { authorityOver, monthKey, monthWithinWindow, STAGE_LABEL, Stage } from '@/lib/approvals';
 
 export const dynamic = 'force-dynamic';
 
 const patchSchema = z.object({
   actualResult: z.number().finite().optional(),
   comment: z.string().max(2000).optional(),
-  /** Admin only: also send the KPI back to the start of the chain. */
-  resetApproval: z.boolean().optional(),
-  /** Required when someone other than the employee changes a submitted number. */
+  /** Mandatory whenever a submitted number changes. */
   reason: z.string().max(1000).optional(),
 });
 
 /**
  * Edits ONE KPI's recorded result, independently of every other KPI the
- * employee holds.
+ * employee holds. Who may do it, and when, is decided by editRefusal(); what is
+ * kept of it - both values, the reason, the editor and the day - by saveEdit().
  *
- * Who may edit depends on where the KPI has got to:
- *   - an administrator, at any stage, including after compliance has signed off
- *     (that is the way back from an approval given by mistake);
- *   - a reviewer, while the KPI sits at a stage they can act on;
- *   - the employee, until it leaves them for review.
- *
- * An administrator's edit deliberately leaves the stage alone - editing and
- * sending back are separate actions, and an admin fixing a typo on an approved
- * KPI should not silently drag the whole chain back through it. `resetApproval`
- * asks for that explicitly. A reviewer's edit does reset the KPI to its entry
- * stage, matching the rule the month-level submit has always used: a fresh set
- * of numbers needs fresh sign-offs.
- *
- * Nothing is deleted. The previous values go to the audit log and the approval
- * history stays as it was.
+ * An edit never sends a KPI back or removes an approval. Only a rejection
+ * restarts the cycle, and only for the rejected KPI.
  */
 export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: string } }) => {
   const ctx = await getCtx(req);
@@ -59,113 +38,28 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
 
   const submission = await submissionWithContext(params.id);
   if (!submission) throw new ApiError(404, 'Result not found.');
-
   const canSubmit = await canAccessProfile(ctx, submission.employeeProfileId, true);
   if (!canSubmit) throw new ApiError(403, 'You cannot change results for this employee.');
 
-  const assignment = submission.kpiAssignment;
-  const kpiCode = assignment.kpi.kpiCode;
-  const currentStage = submission.stage as Stage;
-
-  const authority = await authorityOver(
-    {
-      profileId: ctx.profile?.id ?? null,
-      employeeId: ctx.profile?.employeeId ?? null,
-      systemRole: ctx.user.systemRole,
-      perms: ctx.perms,
-    },
-    submission.employeeProfileId
-  );
-  const isAdmin = authority.isAdmin;
-  const isReviewer = authority.levels.length > 0;
-  const shape = await getChainShape(submission.employeeProfileId);
-  const isOwnerEditing = ctx.profile?.id === submission.employeeProfileId;
-
-  if (!isAdmin) {
-    if (currentStage === 'APPROVED') {
-      throw new ApiError(
-        409,
-        `${kpiCode} is approved and can no longer be edited. An administrator can send it back a stage first.`
-      );
-    }
-    // A reviewer may only correct what is currently sitting with them; a
-    // member of staff only before it has gone up at all.
-    if (isReviewer) {
-      if (submission.submissionStatus === 'REJECTED') {
-        throw new ApiError(409, `${kpiCode} was sent back to the employee and is theirs to correct.`);
-      }
-      if (!actionableLevel(authority.levels, currentStage)) {
-        throw new ApiError(
-          403,
-          `${kpiCode} is at ${STAGE_LABEL[currentStage]} and is not yours to edit at this stage.`
-        );
-      }
-    } else if (!employeeMayEdit(submission, shape)) {
-      throw new ApiError(
-        409,
-        `${kpiCode} has already been approved by a reviewer (${STAGE_LABEL[currentStage]}) and can no longer be changed.`
-      );
-    }
+  const kpiCode = submission.kpiAssignment.kpi.kpiCode;
+  if (submission.submissionStatus === 'DRAFT') {
+    throw new ApiError(409, `${kpiCode} has not been submitted yet - enter its result and submit it.`);
   }
-
-  const period = await getPeriod(submission.submissionMonth);
+  const actor = (await reviewActors(ctx, [submission.employeeProfileId])).get(submission.employeeProfileId)!;
   const withinBacklog = monthWithinWindow(
     submission.submissionMonth,
     monthKey(new Date()),
-    isReviewer || isAdmin
+    actor.authority.levels.length > 0 || actor.isAdmin
   );
-  const editable = periodIsEditable(period, withinBacklog);
-  if (!editable.editable && !isAdmin) {
-    throw new ApiError(409, editable.reason || 'This month is not editable.');
-  }
+  const month = periodIsEditable(await getPeriod(submission.submissionMonth), withinBacklog);
+  const refusal = editRefusal(actor, submission, kpiCode, month);
+  if (refusal) throw new ApiError(refusal.status, refusal.message);
 
-  // Rescore only when the number actually moved.
-  // Scored against the configuration this month was recorded under, not
-  // whatever the assignment says today.
-  const cfg = configForMonth(assignment, submission);
-  let scored: { actual: number; score: number; weighted: number; perf: string } | null = null;
-  if (body.actualResult !== undefined) {
-    const actual = normalizeManualInput(body.actualResult);
-    const score = computeScore({
-      variance: assignment.kpi.varianceIndicator as 'U' | 'D',
-      actual,
-      target: cfg.target,
-      matrixType: assignment.kpi.matrixType as 'UNIT' | 'TIME' | 'PERCENTAGE',
-    });
-    scored = {
-      actual,
-      score,
-      weighted: weightedScore(score, cfg.weight),
-      perf: performanceStatus(
-        assignment.kpi.varianceIndicator as 'U' | 'D',
-        actual,
-        cfg.target,
-        cfg.threshold
-      ),
-    };
-  }
-
-  // Changing a number someone else submitted is an adjustment: it needs a
-  // justification, and the figure the employee entered is kept alongside.
-  const isAdjustment =
-    scored !== null &&
-    submission.submissionStatus !== 'DRAFT' &&
-    !isOwnerEditing &&
-    scored.actual !== submission.actualResult;
+  const actual = body.actualResult === undefined ? undefined : normalizeManualInput(body.actualResult);
   const reason = (body.reason ?? '').trim();
-  if (isAdjustment && reason.length < 3) {
-    throw new ApiError(400, 'A justification is required when you change a result the employee submitted.', 'ADJUSTMENT_REASON_REQUIRED');
+  if (actual !== undefined && actual !== submission.actualResult && reason.length < 3) {
+    throw new ApiError(400, `A reason is required when you change a submitted result (${kpiCode}).`, 'ADJUSTMENT_REASON_REQUIRED');
   }
-
-  // Admin edits hold their place unless the reset is asked for; everyone else's
-  // edit sends the KPI back to the start of the chain.
-  const resetWanted = isAdmin ? body.resetApproval === true : true;
-  const newStage: Stage = resetWanted
-    ? entryStage({
-        submitterLevels: authority.levels,
-        ...shape,
-      })
-    : currentStage;
 
   const approval = await db.submissionApproval.findUnique({
     where: {
@@ -174,106 +68,27 @@ export const PATCH = wrap(async (req: NextRequest, { params }: { params: { id: s
         submissionMonth: submission.submissionMonth,
       },
     },
+    select: { id: true },
   });
-
   let monthStage: Stage | null = null;
-  await db.$transaction(async (tx) => {
-    await tx.kpiSubmission.update({
-      where: { id: submission.id },
-      data: {
-        ...(scored
-          ? {
-              actualResult: scored.actual,
-              normalizedActualResult: scored.actual,
-              calculatedScore: scored.score,
-              weightedScore: scored.weighted,
-              performanceStatus: scored.perf as any,
-              targetAtSubmission: cfg.target,
-              thresholdAtSubmission: cfg.threshold,
-              weightAtSubmission: cfg.weight,
-            }
-          : {}),
-        ...(body.comment !== undefined ? { comment: body.comment } : {}),
-        ...(isAdjustment
-          ? {
-              originalActualResult: submission.originalActualResult ?? submission.actualResult,
-              adjustmentReason: reason,
-              adjustedByUserId: ctx.user.id,
-            }
-          : {}),
-        stage: newStage,
-        submissionStatus:
-          newStage === 'APPROVED' && submission.submissionStatus === 'LOCKED' ? 'LOCKED' : 'UPDATED',
-        ...(newStage !== 'APPROVED' ? { lockedAt: null } : {}),
-        submittedByUserId: ctx.user.id,
-        version: { increment: 1 },
-      },
+  const result = await db.$transaction(async (tx) => {
+    const saved = await saveEdit(tx, ctx, actor, submission, submission.kpiAssignment, approval?.id ?? null, {
+      actual,
+      comment: body.comment,
+      reason,
     });
-
-    if (approval) {
-      await tx.approvalEvent.create({
-        data: {
-          approvalId: approval.id,
-          action: 'VALUES_EDITED',
-          stage: newStage,
-          kpiSubmissionId: submission.id,
-          kpiCode,
-          userId: ctx.user.id,
-          comment: scored
-            ? `${kpiCode}: ${submission.actualResult} -> ${scored!.actual}${resetWanted ? ' (sent back for re-approval)' : ''}${isAdjustment ? `. Justification: ${reason}` : ''}`
-            : `${kpiCode}: comment updated`,
-        },
-      });
-      monthStage = await refreshMonthStage(
-        tx,
-        submission.employeeProfileId,
-        submission.submissionMonth
-      );
-    }
-
-    await logAudit(tx, {
-      userId: ctx.user.id,
-      action: 'KPI_EDITED',
-      entityType: 'KpiSubmission',
-      entityId: submission.id,
-      oldValues: {
-        actualResult: submission.actualResult,
-        calculatedScore: submission.calculatedScore,
-        weightedScore: submission.weightedScore,
-        performanceStatus: submission.performanceStatus,
-        comment: submission.comment,
-        stage: currentStage,
-        version: submission.version,
-      },
-      newValues: {
-        ...(scored
-          ? {
-              actualResult: scored.actual,
-              calculatedScore: scored.score,
-              weightedScore: scored.weighted,
-              performanceStatus: scored.perf,
-            }
-          : {}),
-        ...(body.comment !== undefined ? { comment: body.comment } : {}),
-        stage: newStage,
-        kpiCode,
-        employeeId: submission.employee.employeeId,
-        month: submission.submissionMonth,
-        editedByAdminOverride: isAdmin && currentStage === 'APPROVED',
-      },
-      ipAddress: ctx.ip,
-      userAgent: ctx.ua,
-    });
+    monthStage = await refreshMonthStage(tx, submission.employeeProfileId, submission.submissionMonth);
+    return saved;
   });
 
   return NextResponse.json({
     ok: true,
     kpiCode,
-    stage: newStage,
-    stageLabel: STAGE_LABEL[newStage],
-    score: scored?.score ?? submission.calculatedScore,
-    performanceStatus: scored?.perf ?? submission.performanceStatus,
-    approvalReset: resetWanted,
+    stage: result.stage,
+    stageLabel: STAGE_LABEL[result.stage],
+    open: isOpenKpi(submission),
+    score: result.scored?.calculatedScore ?? submission.calculatedScore,
+    performanceStatus: result.scored?.performanceStatus ?? submission.performanceStatus,
     monthStage,
   });
 });
@@ -352,6 +167,15 @@ export const DELETE = wrap(async (req: NextRequest, { params }: { params: { id: 
   });
 
   await db.$transaction(async (tx) => {
+    // What was recorded about it - who submitted, approved, edited - stays.
+    if (submission.submissionStatus !== 'DRAFT') {
+      await recordCleared(
+        tx,
+        trailKpi(submission, submission.kpiAssignment.kpi.kpiCode),
+        { userId: ctx.user.id, name: ctx.user.fullName },
+        submission.actualResult
+      );
+    }
     // Attachments go with it - the schema cascades them.
     await tx.kpiSubmission.delete({ where: { id: submission.id } });
 

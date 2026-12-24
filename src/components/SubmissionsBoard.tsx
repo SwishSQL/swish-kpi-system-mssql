@@ -8,6 +8,8 @@ import VacationPlanner from '@/components/VacationPlanner';
 import { AllRemindersDialog, DepartmentReminderDialog, fmtWhen } from '@/components/ReminderDialogs';
 import KpiResultsReport, { filtersFromSearch, type ReportFilters, type ReportKind } from '@/components/KpiResultsReport';
 import SubmissionLifecycle from '@/components/SubmissionLifecycle';
+import { AcknowledgeDialog, EditKpiDialog, KpiRecord, RejectionEmails, RejectKpisDialog, StageDates } from '@/components/KpiReviewDialogs';
+import { fmtDay } from '@/lib/dates';
 
 /** The Submissions page's views: the monthly board and the two read-only KPI reports. */
 type BoardView = 'board' | ReportKind;
@@ -57,6 +59,17 @@ const SUB_BADGE: Record<string, string> = {
   LOCKED: 'bg-slate-200 text-slate-600',
   REJECTED: 'bg-red-100 text-red-700',
   REOPENED: 'bg-amber-100 text-amber-700',
+};
+
+/** What each stored status is called on screen. A rejected KPI is Open: back for correction. */
+const SUB_LABEL: Record<string, string> = {
+  NOT_STARTED: 'Not started',
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  UPDATED: 'Updated',
+  LOCKED: 'Locked',
+  REJECTED: 'Open',
+  REOPENED: 'Reopened',
 };
 
 // Mirrors computeScore() in src/lib/scoring.ts, for a live "expected score"
@@ -123,6 +136,8 @@ export default function SubmissionsBoard() {
   const [reminderDept, setReminderDept] = useState<string | null>(null);
   const [reminderAll, setReminderAll] = useState(false);
   const [reminderMsg, setReminderMsg] = useState('');
+  // HR acknowledgement of a whole department.
+  const [acknowledging, setAcknowledging] = useState(false);
   // Which view is open, and the filters a report opens with (from a link such
   // as /?view=failed&employeeId=X&from=2026-10&to=2026-12, or the current month).
   const [view, setView] = useState<BoardView>('board');
@@ -366,11 +381,20 @@ export default function SubmissionsBoard() {
             🏖 On Vacation
           </button>
         )}
+        {data?.canAcknowledge && (
+          <button
+            className="btn-secondary !py-1 text-xs"
+            title="Record the HR acknowledgement for everyone eligible in a department"
+            onClick={() => setAcknowledging(true)}
+          >
+            ✓ HR acknowledgement
+          </button>
+        )}
         <div className="flex gap-2 w-full sm:w-auto">
           <select className="input !py-1 text-xs flex-1 min-w-0 sm:flex-none" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">All submission statuses</option>
             {['NOT_STARTED', 'DRAFT', 'SUBMITTED', 'UPDATED', 'LOCKED', 'REJECTED', 'REOPENED'].map((s) => (
-              <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>
+              <option key={s} value={s}>{s === 'REJECTED' ? 'Open (rejected)' : SUB_LABEL[s]}</option>
             ))}
           </select>
           <select className="input !py-1 text-xs flex-1 min-w-0 sm:flex-none" value={perfFilter} onChange={(e) => setPerfFilter(e.target.value)}>
@@ -384,6 +408,20 @@ export default function SubmissionsBoard() {
 
       {planningVacations && (
         <VacationPlanner month={month} onClose={() => setPlanningVacations(false)} onChanged={refresh} />
+      )}
+
+      {acknowledging && (
+        <AcknowledgeDialog
+          month={month}
+          departments={tabs.filter((t: any) => t.id).map((t: any) => ({ id: t.id, name: t.name }))}
+          initialDepartmentId={deptTab}
+          onClose={() => setAcknowledging(false)}
+          onDone={(text) => {
+            setAcknowledging(false);
+            setReminderMsg(`✔ ${text}`);
+            refresh();
+          }}
+        />
       )}
 
       {pendingPrevMonth && month === monthKeyNow() && !bannerDismissed && (
@@ -875,7 +913,9 @@ function EmployeeCard({
   const [editRow, setEditRow] = useState<any>(null);
   // KPIs ticked for a bulk approve/reject, keyed by assignmentId.
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [rejectDlg, setRejectDlg] = useState<null | { rows: any[]; reason: string; files: File[]; busy: boolean; error: string }>(null);
+  // The KPIs in the rejection window, or null when it is closed.
+  const [rejectRows, setRejectRows] = useState<any[] | null>(null);
+  const [acknowledging, setAcknowledging] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const idemKey = useRef<string>('');
 
@@ -902,10 +942,15 @@ function EmployeeCard({
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }, [emp]);
 
-  const allFilled = emp.rows.every(
+  // Submit is for KPIs that have not been submitted yet. What is already in
+  // review is changed through its own Edit window, and a rejected (Open) KPI
+  // goes back in through Resubmit, so no other KPI's approvals are disturbed.
+  const isNew = (r: any) => !r.submission || r.submission.submissionStatus === 'DRAFT';
+  const newRows = emp.rows.filter(isNew);
+  const allFilled = newRows.every(
     (r: any) => entries[r.assignmentId]?.actual !== '' && entries[r.assignmentId]?.actual !== undefined
   );
-  const allAttached = emp.rows.every((r: any) => (attachments[r.assignmentId] ?? []).length > 0);
+  const allAttached = newRows.every((r: any) => (attachments[r.assignmentId] ?? []).length > 0);
 
   /**
    * Uploads one at a time rather than in parallel: the server counts existing
@@ -949,48 +994,23 @@ function EmployeeCard({
     }
   }
 
-  /**
-   * Opens the per-KPI edit dialog. An administrator correcting something that
-   * has already been approved gets the extra choice of whether the correction
-   * should send it back round the chain.
-   */
-  function openRowEdit(row: any) {
-    const sub = row.submission;
-    setEditRow({
-      assignmentId: row.assignmentId,
-      submissionId: sub.id,
-      code: row.kpi.code,
-      name: row.kpi.name,
-      target: row.target,
-      threshold: row.threshold,
-      stageLabel: sub.stageLabel,
-      actual: String(sub.actualResult ?? ''),
-      comment: sub.comment ?? '',
-      canKeepApproval: isAdmin,
-      resetApproval: !isAdmin,
-      // Changing a result someone else submitted needs a justification.
-      needsReason: (!!sub.canApproveAs || isAdmin) && me?.profile?.id !== emp.profile.id,
-      original: String(sub.actualResult ?? ''),
-      reason: '',
-    });
-  }
-
+  /** The value and note can be typed straight into the row - only before the first submission. */
+  const rowTypeable = (row: any) => emp.canSubmit && isNew(row);
+  /** Evidence can be added or removed. */
   const rowEditable = (row: any) =>
-    (emp.canSubmit || !!row.submission?.canEdit) &&
-    (!row.submission ||
-      row.submission.submissionStatus === 'DRAFT' ||
-      !!row.submission.canEdit ||
-      emp.canMarkVacation);
+    isNew(row) ? emp.canSubmit : !!row.submission.canEdit || (emp.canMarkVacation && emp.canClearMonth);
+  /** The recorded result can be thrown away. */
+  const rowClearable = (row: any) => emp.canClearMonth && row.submission?.submissionStatus !== 'LOCKED';
   // The employee's own card is a to-do list, not a review table: one card per
   // KPI, what is still missing spelled out, Submit always in reach. Reviewers
   // and admins keep the dense table they work in.
   const simple = me?.profile?.id === emp.profile.id && !emp.canApproveAs && !emp.canMoveMonth;
-  const editableRows = emp.rows.filter((r: any) => rowEditable(r));
-  const needResult = editableRows.filter((r: any) => {
+  const needResult = newRows.filter((r: any) => {
     const v = entries[r.assignmentId]?.actual;
     return v === undefined || v === '';
   });
-  const needEvidence = editableRows.filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
+  const openRows = emp.rows.filter((r: any) => r.submission?.canResubmit);
+  const needEvidence = [...newRows, ...openRows].filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
   const returnedRows = emp.rows.filter(
     (r: any) => r.submission?.submissionStatus === 'REJECTED'
   );
@@ -1024,49 +1044,23 @@ function EmployeeCard({
     }
   }
 
-  function openReject(rows: any[]) {
-    setRejectDlg({ rows, reason: '', files: [], busy: false, error: '' });
-  }
-
-  async function submitReject() {
-    const d = rejectDlg;
-    if (!d) return;
-    if (d.reason.trim().length < 3) {
-      setRejectDlg({ ...d, error: 'A reason is required - the person it goes back to needs to know what to fix.' });
+  /** Puts corrected KPIs back into the approval chain, each on a new cycle. */
+  async function resubmit(rows: any[]) {
+    const noEvidence = rows.filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
+    if (noEvidence.length) {
+      setMsg({ kind: 'err', text: `Attachment required for: ${noEvidence.map((r: any) => r.kpi.code).join(', ')}` });
       return;
     }
-    setRejectDlg({ ...d, busy: true, error: '' });
+    setBusy(true);
+    setMsg(null);
     try {
-      const res = await api('/api/submissions/bulk', {
-        body: { action: 'reject', ids: d.rows.map((r: any) => r.submission.id), reason: d.reason.trim() },
-      });
-      const okIds = new Set(res.done.map((x: any) => x.id));
-      const upErrors: string[] = [];
-      for (const r of d.rows) {
-        if (!okIds.has(r.submission.id)) continue;
-        for (const file of d.files) {
-          const form = new FormData();
-          form.append('file', file);
-          form.append('kpiAssignmentId', r.assignmentId);
-          form.append('month', month);
-          form.append('kind', 'REVIEW');
-          try {
-            await api('/api/attachments', { form });
-          } catch (e: any) {
-            upErrors.push(`${r.kpi.code}/${file.name}: ${e.message}`);
-          }
-        }
-      }
-      const failedText = res.failed.length ? ` ${res.failed.length} could not be sent back: ${res.failed.map((x: any) => x.error).join(' · ')}` : '';
-      setMsg({
-        kind: res.failed.length || upErrors.length ? 'err' : 'ok',
-        text: `Sent back ${res.done.length} KPI${res.done.length === 1 ? '' : 's'} with your reason.${failedText}${upErrors.length ? ` Attachment problems: ${upErrors.join(' · ')}` : ''}`,
-      });
-      setRejectDlg(null);
-      setSelected({});
+      const res = await api('/api/submissions/resubmit', { body: { ids: rows.map((r: any) => r.submission.id) } });
+      setMsg({ kind: 'ok', text: `${res.resubmitted.map((x: any) => x.kpiCode).join(', ')} resubmitted. Now: ${res.stageLabel}.` });
       onSaved();
     } catch (err: any) {
-      setRejectDlg({ ...d, busy: false, error: err.message });
+      setMsg({ kind: 'err', text: err.message });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1105,44 +1099,6 @@ function EmployeeCard({
     }
   }
 
-  /** Saves the per-KPI edit dialog. */
-  async function saveRowEdit() {
-    if (!editRow) return;
-    const value = Number(editRow.actual);
-    if (editRow.actual === '' || !Number.isFinite(value)) {
-      setMsg({ kind: 'err', text: 'Enter a number for the actual result.' });
-      return;
-    }
-    if (editRow.needsReason && value !== Number(editRow.original) && editRow.reason.trim().length < 3) {
-      setMsg({ kind: 'err', text: 'A justification is required when you change a result the employee submitted.' });
-      return;
-    }
-    setRowBusy((p) => ({ ...p, [editRow.assignmentId]: true }));
-    try {
-      const res = await api(`/api/submissions/${editRow.submissionId}`, {
-        method: 'PATCH',
-        body: {
-          actualResult: value,
-          ...(editRow.needsReason ? { reason: editRow.reason } : {}),
-          comment: editRow.comment,
-          ...(editRow.canKeepApproval ? { resetApproval: editRow.resetApproval } : {}),
-        },
-      });
-      setMsg({
-        kind: 'ok',
-        text: `${res.kpiCode} updated — score ${fmt(res.score)}%${
-          res.approvalReset ? ', sent back for re-approval' : ''
-        }.`,
-      });
-      setEditRow(null);
-      onSaved();
-    } catch (err: any) {
-      setMsg({ kind: 'err', text: err.message });
-    } finally {
-      setRowBusy((p) => ({ ...p, [editRow.assignmentId]: false }));
-    }
-  }
-
   /**
    * Wipes one KPI's recorded result - value, comment and evidence - so it can
    * be entered again from scratch. Only offered where something is actually
@@ -1155,7 +1111,7 @@ function EmployeeCard({
     const ok = confirm(
       `Clear ${row.kpi.code} for ${emp.profile.fullName} (${month})?\n\n` +
         `The recorded result${row.submission.actualResult !== undefined ? ` (${fmt(row.submission.actualResult)})` : ''}, its comment and ` +
-        `${files} attachment${files === 1 ? '' : 's'} will be deleted and the KPI goes back to Not started.`
+        `${files} attachment${files === 1 ? '' : 's'} will be deleted and the KPI goes back to Not started. The approval history is kept.`
     );
     if (!ok) return;
 
@@ -1225,35 +1181,14 @@ function EmployeeCard({
 
   async function submitAll() {
     setMsg(null);
-    const missing = emp.rows.filter((r: any) => !entries[r.assignmentId]?.actual);
-    if (missing.length) {
-      setMsg({ kind: 'err', text: `Enter an actual result for: ${missing.map((r: any) => r.kpi.code).join(', ')}` });
+    if (needResult.length) {
+      setMsg({ kind: 'err', text: `Enter an actual result for: ${needResult.map((r: any) => r.kpi.code).join(', ')}` });
       return;
     }
-    const noAttach = emp.rows.filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
+    const noAttach = newRows.filter((r: any) => (attachments[r.assignmentId] ?? []).length === 0);
     if (noAttach.length) {
       setMsg({ kind: 'err', text: `Attachment required for: ${noAttach.map((r: any) => r.kpi.code).join(', ')}` });
       return;
-    }
-    // A reviewer who changes a number the employee already submitted has to say why.
-    let adjustmentReason: string | undefined;
-    if (emp.canMarkVacation && me?.profile?.id !== emp.profile.id) {
-      const changed = emp.rows.filter(
-        (r: any) =>
-          r.submission &&
-          r.submission.submissionStatus !== 'DRAFT' &&
-          Number(entries[r.assignmentId].actual) !== r.submission.actualResult
-      );
-      if (changed.length > 0) {
-        const why = window.prompt(
-          `You changed ${changed.map((r: any) => r.kpi.code).join(', ')}.\n\nJustification (required - later approvers will see it, with the original figure):`
-        );
-        if (!why || why.trim().length < 3) {
-          setMsg({ kind: 'err', text: 'Not saved - a justification is required when you change a submitted result.' });
-          return;
-        }
-        adjustmentReason = why.trim();
-      }
     }
     setBusy(true);
     try {
@@ -1262,8 +1197,7 @@ function EmployeeCard({
           employeeProfileId: emp.profile.id,
           month,
           idempotencyKey: idemKey.current,
-          adjustmentReason,
-          entries: emp.rows.map((r: any) => ({
+          entries: newRows.map((r: any) => ({
             kpiAssignmentId: r.assignmentId,
             actualResult: Number(entries[r.assignmentId].actual),
             comment: entries[r.assignmentId].comment || undefined,
@@ -1287,7 +1221,7 @@ function EmployeeCard({
     const saved = row.submission && row.submission.submissionStatus !== 'DRAFT';
     // Staff must not see a live score either - that would defeat hiding the
     // saved one until compliance signs off.
-    const preview = emp.canSubmit && emp.scoresVisible ? previewScore(row, entry.actual) : null;
+    const preview = rowTypeable(row) && emp.scoresVisible ? previewScore(row, entry.actual) : null;
     return {
       entry,
       atts,
@@ -1313,7 +1247,17 @@ function EmployeeCard({
       disabled={busy || !allFilled || !allAttached}
       title={!allFilled ? 'Enter all actual results' : !allAttached ? 'Every KPI needs at least one attachment' : ''}
     >
-      {busy ? 'Saving…' : emp.hasExisting ? 'Update' : 'Submit'}
+      {busy ? 'Saving…' : emp.hasExisting ? `Submit ${newRows.length} new KPI${newRows.length === 1 ? '' : 's'}` : 'Submit'}
+    </button>
+  );
+  const resubmitButton = openRows.length > 0 && (
+    <button className="btn-primary w-full sm:w-auto" onClick={() => resubmit(openRows)} disabled={busy}>
+      {busy ? 'Working…' : openRows.length === 1 ? `↻ Resubmit ${openRows[0].kpi.code}` : `↻ Resubmit ${openRows.length} open KPIs`}
+    </button>
+  );
+  const acknowledgeButton = emp.acknowledgeCount > 0 && (
+    <button className="btn-primary w-full sm:w-auto" onClick={() => setAcknowledging(true)} disabled={busy}>
+      ✓ HR acknowledge ({emp.acknowledgeCount})
     </button>
   );
 
@@ -1332,6 +1276,13 @@ function EmployeeCard({
       : submittedCount < total
         ? { cls: 'bg-amber-100 text-amber-700', text: `${submittedCount}/${total} submitted` }
         : { cls: 'bg-emerald-100 text-emerald-700', text: 'Complete' };
+
+  // The month sits at its least advanced KPI. When that is only the ones open
+  // for correction, nobody's approval is awaited and the "open" badge says it.
+  const stageShown =
+    !!approvedNow ||
+    !emp.openCount ||
+    emp.rows.some((r: any) => r.submission && !r.submission.open && r.submission.stage === emp.approval?.stage);
 
   async function approve() {
     setMsg(null);
@@ -1354,7 +1305,7 @@ function EmployeeCard({
   // month actually holds something - hiding it altogether left people hunting
   // for a button that was simply not applicable yet.
   const hasRecorded = emp.rows.some((r: any) => r.submission);
-  const clearAllButton = emp.canSubmit && (
+  const clearAllButton = emp.canClearMonth && (
     <button
       className="btn-secondary w-full sm:w-auto !text-red-600 !border-red-200 hover:!bg-red-50"
       onClick={clearMonth}
@@ -1493,11 +1444,16 @@ function EmployeeCard({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="font-semibold text-slate-800 text-sm">{emp.profile.fullName}</span>
-                <span className={`badge ${progressBadge.cls}`}>{progressBadge.text}</span>
-                {(approvedNow ?? emp.approval) && (
+                {(emp.onVacation || !(emp.openCount > 0 && submittedCount === total)) && (
+                  <span className={`badge ${progressBadge.cls}`}>{progressBadge.text}</span>
+                )}
+                {stageShown && (approvedNow ?? emp.approval) && (
                   <span className={`badge ${STAGE_BADGE[(approvedNow ?? emp.approval).stage] ?? 'bg-slate-100 text-slate-600'}`}>
                     {(approvedNow ?? emp.approval).stageLabel}
                   </span>
+                )}
+                {emp.openCount > 0 && (
+                  <span className="badge bg-red-100 text-red-700">{emp.openCount} open for correction</span>
                 )}
                 {emp.complete && emp.finalScore !== null && (
                   <span className="badge bg-brand-100 text-brand-700 font-bold">Final {fmt(emp.finalScore)}%</span>
@@ -1530,26 +1486,18 @@ function EmployeeCard({
           <div className="px-3 pb-2.5 -mt-1">
             <div className="hidden sm:flex items-center gap-2">
               {!simple && submitButton}
+              {!simple && resubmitButton}
               {approveButton}
+              {acknowledgeButton}
               {clearAllButton}
               {moveMonthButton}
               {vacationButton}
               {removeButton}
             </div>
-            {/* Employee -> line manager -> department manager -> compliance, with
-                who, when, how long and any stage deadline (display only). */}
-            {emp.workflow && !emp.onVacation ? (
-              <SubmissionLifecycle workflow={emp.workflow} />
-            ) : (
-              emp.approval && (
-                <div className="text-[11px] text-slate-400 mt-1.5">
-                  Submitted {new Date(emp.approval.submittedAt).toLocaleDateString()}
-                  {emp.approval.lineManagerAt && ` · line manager ${new Date(emp.approval.lineManagerAt).toLocaleDateString()}`}
-                  {emp.approval.departmentManagerAt && ` · dept manager ${new Date(emp.approval.departmentManagerAt).toLocaleDateString()}`}
-                  {emp.approval.complianceAt && ` · compliance ${new Date(emp.approval.complianceAt).toLocaleDateString()}`}
-                </div>
-              )
-            )}
+            {/* Employee -> line manager -> department manager -> compliance -> HR,
+                with who, on which day and any stage deadline (display only). */}
+            {emp.workflow && !emp.onVacation && <SubmissionLifecycle workflow={emp.workflow} />}
+            <RejectionEmails notices={emp.notices} onMessage={setMsg} />
             {msg && (
               <div className={`text-xs mt-1.5 ${msg.kind === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>{msg.text}</div>
             )}
@@ -1587,7 +1535,7 @@ function EmployeeCard({
               <button
                 className="btn-secondary btn-xs !text-red-600 !border-red-200 hover:!bg-red-50"
                 disabled={busy}
-                onClick={() => openReject(selectedRows)}
+                onClick={() => setRejectRows(selectedRows.filter((r: any) => r.submission.canReject))}
               >
                 ✕ Reject selected…
               </button>
@@ -1642,7 +1590,7 @@ function EmployeeCard({
                   <div>
                     <div className="text-[10.5px] uppercase tracking-wide text-slate-400 mb-1">Your result</div>
                     <div className="flex items-center gap-3">
-                      {editable ? (
+                      {rowTypeable(row) ? (
                         <input
                           type="number"
                           inputMode="decimal"
@@ -1656,6 +1604,12 @@ function EmployeeCard({
                         <div className="text-2xl font-bold text-slate-800">
                           {vm.saved ? fmt(row.submission.actualResult) : '—'}
                         </div>
+                      )}
+                      {row.submission?.canEdit && (
+                        <button className="btn-secondary btn-xs" disabled={busy} onClick={() => setEditRow(row)}>✎ Edit</button>
+                      )}
+                      {row.submission?.canResubmit && (
+                        <button className="btn-primary btn-xs" disabled={busy} onClick={() => resubmit([row])}>↻ Resubmit</button>
                       )}
                       {vm.score !== null && vm.score !== undefined && (
                         <div className="text-[12px] text-slate-500">
@@ -1675,7 +1629,7 @@ function EmployeeCard({
                         uploading={!!uploading[row.assignmentId]}
                       />
                       <ClearButton
-                        show={editable}
+                        show={rowClearable(row)}
                         hasResult={!!row.submission}
                         busy={!!clearing[row.assignmentId]}
                         onClear={() => clearRow(row)}
@@ -1706,12 +1660,13 @@ function EmployeeCard({
                     />
                   </div>
                   <WaitingOn row={row} />
+                  <StageDates row={row} />
 
                   {commentsOpen[row.assignmentId] && (
                     <CommentsPanel
                       row={row}
                       vm={vm}
-                      canEdit={editable}
+                      canEdit={rowTypeable(row)}
                       onComment={(v) => setComment(row.assignmentId, v)}
                     />
                   )}
@@ -1759,7 +1714,7 @@ function EmployeeCard({
               </div>
 
               <div className="mt-2.5 flex items-center gap-2">
-                {rowEditable(row) ? (
+                {rowTypeable(row) ? (
                   <input
                     type="number"
                     inputMode="decimal"
@@ -1790,18 +1745,18 @@ function EmployeeCard({
                   uploading={!!uploading[row.assignmentId]}
                 />
                 <ClearButton
-                  show={rowEditable(row)}
+                  show={rowClearable(row)}
                   hasResult={!!row.submission}
                   busy={!!clearing[row.assignmentId]}
                   onClear={() => clearRow(row)}
                 />
                 <span className={`badge ${SUB_BADGE[vm.subStatus] ?? 'bg-slate-100 text-slate-500'}`}>
-                  {vm.subStatus.replace(/_/g, ' ')}
+                  {SUB_LABEL[vm.subStatus] ?? vm.subStatus}
                 </span>
                 {/* A DRAFT carries the default PENDING_LINE_MANAGER stage but
                     is not in the chain yet, so showing "Awaiting line manager"
                     beside it claimed a review that nobody owes. */}
-                {row.submission?.stage && vm.subStatus !== 'DRAFT' && (
+                {row.submission?.stage && vm.subStatus !== 'DRAFT' && !row.submission.open && (
                   <span className={`badge ${STAGE_BADGE[row.submission.stage] ?? 'bg-slate-100 text-slate-600'}`}>
                     {row.submission.stageLabel}
                   </span>
@@ -1810,6 +1765,7 @@ function EmployeeCard({
               </div>
 
               <WaitingOn row={row} />
+              <div className="mt-1.5"><StageDates row={row} /></div>
               <ReviewNote row={row} />
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1821,10 +1777,11 @@ function EmployeeCard({
                 <RowActions
                   row={row}
                   busy={!!rowBusy[row.assignmentId]}
-                  onEdit={() => openRowEdit(row)}
+                  onEdit={() => setEditRow(row)}
                   onApprove={() => approveRow(row)}
+                  onResubmit={() => resubmit([row])}
                   onRevert={() => revertRow(row)}
-                  onReject={() => openReject([row])}
+                  onReject={() => setRejectRows([row])}
                   selected={!!selected[row.assignmentId]}
                   onSelect={(v: boolean) => setSelected((p) => ({ ...p, [row.assignmentId]: v }))}
                 />
@@ -1834,7 +1791,7 @@ function EmployeeCard({
                 <CommentsPanel
                   row={row}
                   vm={vm}
-                  canEdit={rowEditable(row)}
+                  canEdit={rowTypeable(row)}
                   onComment={(v) => setComment(row.assignmentId, v)}
                 />
               )}
@@ -1860,7 +1817,9 @@ function EmployeeCard({
               key={row.assignmentId}
               row={row}
               vm={vm}
+              typeable={rowTypeable(row)}
               editable={rowEditable(row)}
+              clearable={rowClearable(row)}
               busy={!!rowBusy[row.assignmentId]}
               uploading={!!uploading[row.assignmentId]}
               commentsOpen={!!commentsOpen[row.assignmentId]}
@@ -1872,12 +1831,13 @@ function EmployeeCard({
               onUpload={(files) => uploadFiles(row.assignmentId, files)}
               onClear={() => clearRow(row)}
               clearing={!!clearing[row.assignmentId]}
-              onEdit={() => openRowEdit(row)}
+              onEdit={() => setEditRow(row)}
               onApprove={() => approveRow(row)}
-              onReject={() => openReject([row])}
+              onResubmit={() => resubmit([row])}
+              onReject={() => setRejectRows([row])}
               onRevert={() => revertRow(row)}
               commentsPanel={
-                <CommentsPanel row={row} vm={vm} canEdit={rowEditable(row)} onComment={(v) => setComment(row.assignmentId, v)} />
+                <CommentsPanel row={row} vm={vm} canEdit={rowTypeable(row)} onComment={(v) => setComment(row.assignmentId, v)} />
               }
               detailsPanel={
                 <RowDetails row={row} vm={vm} canEdit={rowEditable(row)} onRemove={(attId) => removeAttachment(row.assignmentId, attId)} />
@@ -1887,12 +1847,14 @@ function EmployeeCard({
         })}
       </div>
 
-      {simple && emp.canSubmit && (
+      {simple && (emp.canSubmit || openRows.length > 0) && (
         <div className="sticky bottom-0 z-20 border-t border-slate-200 bg-white/95 backdrop-blur px-3 py-2.5 flex flex-wrap items-center gap-3 rounded-b-lg">
           <div className="text-[12.5px] text-slate-600 flex-1 min-w-[180px]">
             {needResult.length === 0 && needEvidence.length === 0 ? (
               <span className="text-emerald-700 font-medium">
-                Everything is filled in{emp.hasExisting ? ' - press Update to save your changes.' : ' - ready to submit.'}
+                {openRows.length > 0 && !emp.canSubmit
+                  ? 'Correct the open KPIs, then press Resubmit.'
+                  : 'Everything is filled in - ready to submit.'}
               </span>
             ) : (
               <>
@@ -1905,15 +1867,18 @@ function EmployeeCard({
               </>
             )}
           </div>
+          {resubmitButton}
           {submitButton}
         </div>
       )}
 
       {/* Mobile action bar */}
-      {!simple && (emp.canSubmit || emp.canApproveAs || emp.canMarkVacation || isAdmin) && (
+      {!simple && (emp.canSubmit || openRows.length > 0 || emp.canApproveAs || emp.acknowledgeCount > 0 || emp.canMarkVacation || isAdmin) && (
         <div className="sm:hidden p-3 border-t border-slate-200 bg-slate-50 space-y-2">
           {submitButton}
+          {resubmitButton}
           {approveButton}
+          {acknowledgeButton}
           {clearAllButton}
           {moveMonthButton}
           {vacationButton}
@@ -1923,160 +1888,46 @@ function EmployeeCard({
       </>
       )}
 
-      {/* Per-KPI edit — this row only, whatever the rest of the card is doing */}
       {editRow && (
-        <div
-          className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => !rowBusy[editRow.assignmentId] && setEditRow(null)}
-        >
-          <div
-            className="card w-full sm:max-w-md p-5 space-y-3 rounded-b-none sm:rounded-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div>
-              <h3 className="font-bold text-slate-800">Edit {editRow.code}</h3>
-              <p className="text-[12px] text-slate-500 mt-0.5">{editRow.name}</p>
-            </div>
-
-            <div className="rounded-md bg-slate-50 border border-slate-200 px-3 py-2 text-[12px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
-              <span>Target <b>{fmt(editRow.target)}</b></span>
-              <span>Threshold <b>{fmt(editRow.threshold)}</b></span>
-              <span>Stage <b>{editRow.stageLabel}</b></span>
-            </div>
-
-            <div>
-              <label className="label">Actual result</label>
-              <input
-                type="number"
-                step="any"
-                className="input w-full"
-                value={editRow.actual}
-                onChange={(e) => setEditRow({ ...editRow, actual: e.target.value })}
-                autoFocus
-              />
-            </div>
-            <div>
-              <label className="label">Comment</label>
-              <textarea
-                className="input w-full"
-                rows={2}
-                value={editRow.comment}
-                onChange={(e) => setEditRow({ ...editRow, comment: e.target.value })}
-              />
-            </div>
-
-            {editRow.needsReason && Number(editRow.actual) !== Number(editRow.original) && (
-              <div>
-                <label className="label">Justification (required)</label>
-                <textarea
-                  className="input w-full"
-                  rows={2}
-                  placeholder="Why is the number changed? Later approvers will see this, with the original figure."
-                  value={editRow.reason}
-                  onChange={(e) => setEditRow({ ...editRow, reason: e.target.value })}
-                />
-                <p className="text-[11px] text-slate-400 mt-1">Originally submitted: <b>{editRow.original}</b> — kept on record.</p>
-              </div>
-            )}
-
-            {editRow.canKeepApproval ? (
-              <label className="flex items-start gap-2 text-[12.5px] text-slate-700">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={editRow.resetApproval}
-                  onChange={(e) => setEditRow({ ...editRow, resetApproval: e.target.checked })}
-                />
-                <span>
-                  Send back for re-approval
-                  <span className="block text-[11px] text-slate-400">
-                    Leave unticked to correct the number without disturbing the sign-offs it
-                    already has.
-                  </span>
-                </span>
-              </label>
-            ) : (
-              <p className="text-[11.5px] text-slate-500">
-                Changing the number returns this KPI to the start of the approval chain — fresh
-                numbers need fresh sign-offs.
-              </p>
-            )}
-
-            <p className="text-[11px] text-slate-400">
-              Only {editRow.code} is affected. The previous value is kept in the audit log.
-            </p>
-
-            <div className="flex gap-2 justify-end pt-1">
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={!!rowBusy[editRow.assignmentId]}
-                onClick={() => setEditRow(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn-primary"
-                disabled={!!rowBusy[editRow.assignmentId]}
-                onClick={saveRowEdit}
-              >
-                {rowBusy[editRow.assignmentId] ? 'Saving…' : 'Save'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <EditKpiDialog
+          row={editRow}
+          profile={emp.profile}
+          isOwner={me?.profile?.id === emp.profile.id}
+          onClose={() => setEditRow(null)}
+          onSaved={(text) => {
+            setEditRow(null);
+            setMsg({ kind: 'ok', text });
+            onSaved();
+          }}
+        />
       )}
 
-      {rejectDlg && (
-        <div
-          className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => !rejectDlg.busy && setRejectDlg(null)}
-        >
-          <div className="card w-full sm:max-w-md p-5 space-y-3 rounded-b-none sm:rounded-lg" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-bold text-slate-800">
-              Reject {rejectDlg.rows.length === 1 ? rejectDlg.rows[0].kpi.code : `${rejectDlg.rows.length} KPIs`} for {emp.profile.fullName}?
-            </h3>
-            <p className="text-[12.5px] text-slate-500">
-              {rejectDlg.rows.some((r: any) => r.submission.canApproveAs === 'COMPLIANCE')
-                ? 'Compliance returns it to the manager below, who corrects it and sends it back up.'
-                : 'It goes back to the employee, who can edit the result and evidence and resubmit it.'}{' '}
-              Nothing is deleted - the current numbers stay on record.
-            </p>
-            <div>
-              <label className="label">Reason (required)</label>
-              <textarea
-                className="input w-full"
-                rows={3}
-                autoFocus
-                value={rejectDlg.reason}
-                onChange={(e) => setRejectDlg({ ...rejectDlg, reason: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="label">Attach files (optional)</label>
-              <input
-                type="file"
-                multiple
-                className="text-[12px]"
-                onChange={(e) => setRejectDlg({ ...rejectDlg, files: Array.from(e.target.files ?? []).slice(0, MAX_FILES_PER_KPI) })}
-              />
-              {rejectDlg.files.length > 0 && (
-                <div className="text-[11px] text-slate-400 mt-1">{rejectDlg.files.map((x) => x.name).join(', ')}</div>
-              )}
-            </div>
-            {rejectDlg.error && (
-              <div role="alert" className="rounded-md bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-3 py-2">
-                {rejectDlg.error}
-              </div>
-            )}
-            <div className="flex gap-2 justify-end pt-1">
-              <button className="btn-secondary" disabled={rejectDlg.busy} onClick={() => setRejectDlg(null)}>Cancel</button>
-              <button className="btn-danger" disabled={rejectDlg.busy} onClick={submitReject}>
-                {rejectDlg.busy ? 'Sending back…' : 'Reject'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {rejectRows && rejectRows.length > 0 && (
+        <RejectKpisDialog
+          rows={rejectRows}
+          profile={emp.profile}
+          month={month}
+          onClose={() => setRejectRows(null)}
+          onDone={(m) => {
+            setRejectRows(null);
+            setSelected({});
+            setMsg(m);
+            onSaved();
+          }}
+        />
+      )}
+
+      {acknowledging && (
+        <AcknowledgeDialog
+          month={month}
+          employee={emp.profile}
+          onClose={() => setAcknowledging(false)}
+          onDone={(text) => {
+            setAcknowledging(false);
+            setMsg({ kind: 'ok', text });
+            onSaved();
+          }}
+        />
       )}
 
       {moveTo !== null && (
@@ -2138,8 +1989,8 @@ function RowDetails({
               {row.submission.submittedOnBehalf ? ' (on behalf)' : ''}
             </div>
             <div>
-              <span className="font-semibold">Submitted at:</span>{' '}
-              {new Date(row.submission.submittedAt).toLocaleString()} · v{row.submission.version}
+              <span className="font-semibold">Submitted on:</span>{' '}
+              {fmtDay(row.stages[0].date ?? row.submission.submittedAt)} · v{row.submission.version}
             </div>
             {vm.saved && (
               <div><span className="font-semibold">Weighted score:</span> {fmt(row.submission.weightedScore, 3)}</div>
@@ -2172,6 +2023,7 @@ function RowDetails({
           </div>
         ))}
       </div>
+      <KpiRecord row={row} />
     </div>
   );
 }
@@ -2186,7 +2038,7 @@ function friendlyStatus(row: any): { label: string; cls: string } {
   // Approved first: reopening a locked period marks approved results REOPENED.
   if (sub.stage === 'APPROVED') return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700' };
   if (sub.submissionStatus === 'REJECTED' || sub.submissionStatus === 'REOPENED') {
-    return { label: 'Returned for revision', cls: 'bg-red-100 text-red-700' };
+    return { label: sub.open ? 'Open - to correct' : 'Returned for review', cls: 'bg-red-100 text-red-700' };
   }
   if (sub.stage === 'PENDING_LINE_MANAGER') return { label: 'Submitted', cls: 'bg-brand-100 text-brand-700' };
   return { label: 'Pending approval', cls: 'bg-indigo-100 text-indigo-700' };
@@ -2219,8 +2071,8 @@ function NextStep({
     tone = 'bg-red-50 text-red-800 border-red-200';
     text = (
       <>
-        <b>{returned} KPI{returned === 1 ? ' was' : 's were'} returned for revision.</b> Read the note on the card, fix it and
-        press Update.
+        <b>{returned} KPI{returned === 1 ? ' was' : 's were'} rejected and reopened.</b> Read the comment on the card, press
+        Edit to correct the value or replace the evidence, then press Resubmit.
       </>
     );
   } else if (approved === total && total > 0) {
@@ -2357,7 +2209,7 @@ function CommentsPanel({
             <li key={i} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5">
               <div className="text-[11px] text-slate-400">
                 <b className="text-slate-600">{c.byName ?? 'Someone'}</b> · {ACTION_WORDS[c.action] ?? c.action} ·{' '}
-                {new Date(c.at).toLocaleString()}
+                {fmtDay(c.at)}
               </div>
               <div className="whitespace-pre-wrap">{c.text}</div>
             </li>
@@ -2497,7 +2349,9 @@ function achievementClass(score: number | null | undefined): string {
 function KpiRow({
   row,
   vm,
+  typeable,
   editable,
+  clearable,
   busy,
   uploading,
   commentsOpen,
@@ -2511,6 +2365,7 @@ function KpiRow({
   clearing,
   onEdit,
   onApprove,
+  onResubmit,
   onReject,
   onRevert,
   commentsPanel,
@@ -2518,7 +2373,9 @@ function KpiRow({
 }: {
   row: any;
   vm: any;
+  typeable: boolean;
   editable: boolean;
+  clearable: boolean;
   busy: boolean;
   uploading: boolean;
   commentsOpen: boolean;
@@ -2532,6 +2389,7 @@ function KpiRow({
   clearing: boolean;
   onEdit: () => void;
   onApprove: () => void;
+  onResubmit: () => void;
   onReject: () => void;
   onRevert: () => void;
   commentsPanel: React.ReactNode;
@@ -2546,16 +2404,18 @@ function KpiRow({
   const selectable = !!sub && (!!sub.canApproveAs || !!sub.canReject);
 
   const items: MenuItem[] = [];
+  if (sub?.canResubmit)
+    items.push({ key: 'resubmit', label: 'Resubmit', icon: ICON.check, onClick: onResubmit, title: `Send the corrected ${row.kpi.code} back for approval` });
   if (sub?.canApproveAs)
     items.push({ key: 'approve', label: 'Approve', icon: ICON.check, onClick: onApprove, title: `${LEVEL_LABEL[sub.canApproveAs] ?? 'Approve'} - this KPI only` });
   if (sub?.canReject)
-    items.push({ key: 'reject', label: sub.canApproveAs === 'COMPLIANCE' ? 'Return' : 'Reject', icon: ICON.x, onClick: onReject, danger: true });
+    items.push({ key: 'reject', label: 'Reject', icon: ICON.x, onClick: onReject, danger: true });
   if (sub?.canEdit) items.push({ key: 'edit', label: 'Edit', icon: ICON.edit, onClick: onEdit, title: `Edit ${row.kpi.code} on its own` });
   if (canAttach)
     items.push({ key: 'attach', label: 'Attach files', icon: ICON.upload, onClick: () => fileInput.current?.click(), title: `Up to ${MAX_FILES_PER_KPI - nFiles} more` });
   if (sub || editable) items.push({ key: 'files', label: 'Manage attachments', icon: ICON.clip, onClick: onToggleDetails });
   if (sub?.canRevert) items.push({ key: 'revert', label: 'Back one stage', icon: ICON.back, onClick: onRevert });
-  if (editable && sub) items.push({ key: 'clear', label: 'Clear', icon: ICON.trash, onClick: onClear, danger: true, title: 'Delete this result and its attachments' });
+  if (clearable && sub) items.push({ key: 'clear', label: 'Clear', icon: ICON.trash, onClick: onClear, danger: true, title: 'Delete this result and its attachments' });
 
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -2596,7 +2456,7 @@ function KpiRow({
           <div>
             <dt className="text-[11.5px] text-slate-500">Actual</dt>
             <dd className="mt-0.5 text-[17px] tabular-nums text-slate-800">
-              {editable ? (
+              {typeable ? (
                 <input
                   type="number"
                   step="any"
@@ -2641,7 +2501,7 @@ function KpiRow({
         <div className="min-w-[170px] flex-1 basis-[190px]">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded-full px-3 py-1 text-[13px] font-medium ${SUB_BADGE[vm.subStatus] ?? 'bg-slate-100 text-slate-500'}`}>
-              {vm.subStatus.charAt(0) + vm.subStatus.slice(1).toLowerCase().replace(/_/g, ' ')}
+              {SUB_LABEL[vm.subStatus] ?? vm.subStatus}
             </span>
             {sub?.stage === 'APPROVED' && (
               <span className="rounded-full bg-emerald-100 px-3 py-1 text-[13px] font-medium text-emerald-700">Approved</span>
@@ -2694,6 +2554,7 @@ function KpiRow({
         </div>
       </div>
 
+      <div className="px-4 pb-2.5 empty:hidden"><StageDates row={row} /></div>
       <div className="px-4 pb-3 empty:hidden"><ReviewNote row={row} /></div>
       {commentsOpen && <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">{commentsPanel}</div>}
       {vm.isOpen && <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">{detailsPanel}</div>}
@@ -2729,6 +2590,7 @@ function RowActions({
   busy,
   onEdit,
   onApprove,
+  onResubmit,
   onRevert,
   onReject,
   selected,
@@ -2738,6 +2600,7 @@ function RowActions({
   busy: boolean;
   onEdit: () => void;
   onApprove: () => void;
+  onResubmit: () => void;
   onRevert: () => void;
   onReject: () => void;
   selected: boolean;
@@ -2773,6 +2636,11 @@ function RowActions({
           ✎ Edit
         </button>
       )}
+      {sub.canResubmit && (
+        <button className="btn-primary btn-xs" onClick={onResubmit} disabled={busy} title={`Send the corrected ${row.kpi.code} back for approval`}>
+          ↻ Resubmit
+        </button>
+      )}
       {showApprove && (
         <button
           className="btn-primary btn-xs"
@@ -2788,13 +2656,9 @@ function RowActions({
           className="btn-secondary btn-xs !text-red-600 !border-red-200 hover:!bg-red-50"
           onClick={onReject}
           disabled={busy}
-          title={
-            sub.canApproveAs === 'COMPLIANCE'
-              ? `Return ${row.kpi.code} to the manager with your comments`
-              : `Send ${row.kpi.code} back to the employee with your comments`
-          }
+          title={`Reject ${row.kpi.code} with your comment and reopen it for correction`}
         >
-          ✕ {sub.canApproveAs === 'COMPLIANCE' ? 'Return' : 'Reject'}
+          ✕ Reject
         </button>
       )}
       {showRevert && (
@@ -2820,15 +2684,23 @@ function ReviewNote({ row }: { row: any }) {
   const sub = row.submission;
   if (!sub) return null;
   const files = (sub.attachments ?? []).filter((a: any) => a.kind === 'REVIEW');
-  const adjusted = sub.originalActualResult !== null && sub.originalActualResult !== undefined;
-  if (!sub.review && !adjusted) return null;
+  const lines: any[] = (row.history ?? []).flatMap((c: any) => c.lines.map((l: any) => ({ ...l, current: c.current })));
+  // Corrections of the current cycle, for whoever reviews it next. Results
+  // adjusted before edits were kept one by one show the single note they have.
+  const edits = lines.filter((l) => l.kind === 'EDIT' && l.current);
+  const adjusted =
+    !lines.some((l) => l.kind === 'EDIT') && sub.originalActualResult !== null && sub.originalActualResult !== undefined;
+  if (!sub.review && !adjusted && edits.length === 0) return null;
   return (
     <div className="mt-2 space-y-1.5">
       {sub.review && (
         <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[12px] text-red-800">
           <div className="font-semibold">
             {sub.review.kind === 'RETURNED' ? 'Returned by Compliance' : 'Rejected'}
-            {sub.review.byName ? ` by ${sub.review.byName}` : ''} — fix and resubmit
+            {sub.review.byName ? ` by ${sub.review.byName}` : ''}
+            {sub.review.byRole ? ` (${sub.review.byRole})` : ''}
+            {sub.review.at ? ` on ${fmtDay(sub.review.at)}` : ''}
+            {sub.open ? ' — open for correction' : ''}
           </div>
           <div className="whitespace-pre-wrap">{sub.review.reason}</div>
           {files.length > 0 && (
@@ -2848,6 +2720,13 @@ function ReviewNote({ row }: { row: any }) {
           )}
         </div>
       )}
+      {edits.map((e) => (
+        <div key={e.id} className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800">
+          <b>Edited by {e.name}{e.role ? ` (${e.role})` : ''} on {fmtDay(e.date)}:</b>{' '}
+          {e.previousValue !== e.newValue && <><b>{fmt(e.previousValue)}</b> → <b>{fmt(e.newValue)}</b>. </>}
+          {e.comment && <span className="whitespace-pre-wrap">Reason: {e.comment}</span>}
+        </div>
+      ))}
       {adjusted && (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800">
           <b>Adjusted{sub.adjustedByName ? ` by ${sub.adjustedByName}` : ''}:</b> employee entered{' '}

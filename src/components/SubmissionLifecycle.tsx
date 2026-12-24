@@ -1,24 +1,24 @@
 'use client';
 
+import { fmtDay } from '@/lib/dates';
+
 /**
- * The approval chain of one employee-month on the Submissions screen:
- * Employee -> Line Manager -> Department Manager -> Compliance -> (HR
- * acknowledgement, not part of the current workflow). Built server-side by
- * buildSubmissionLifecycle() in src/lib/submissionLifecycle.ts from records
- * that already exist. Display only - no action lives here.
+ * The approval chain of one employee-month on the Submissions screen: Employee
+ * Submission -> Line Manager -> Department Manager -> Compliance -> HR
+ * Acknowledgement, each with who and on which day. Built server-side by
+ * buildSubmissionLifecycle() from the dated record of the month's KPIs.
+ * Display only - no action lives here.
  */
-
-const fmtDate = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null;
-
 const STATUS_STYLE: Record<string, { box: string; badge: string }> = {
   DONE: { box: 'border-emerald-200 bg-emerald-50/50', badge: 'bg-emerald-100 text-emerald-700' },
   CURRENT: { box: 'border-indigo-300 bg-indigo-50/60 ring-1 ring-indigo-200', badge: 'bg-indigo-100 text-indigo-700' },
   RETURNED: { box: 'border-red-300 bg-red-50/60 ring-1 ring-red-200', badge: 'bg-red-100 text-red-700' },
   WAITING: { box: 'border-slate-200 bg-white', badge: 'bg-slate-100 text-slate-500' },
-  SKIPPED: { box: 'border-slate-200 bg-slate-50', badge: 'bg-slate-100 text-slate-500' },
-  NOT_IN_WORKFLOW: { box: 'border-dashed border-slate-300 bg-white', badge: 'bg-slate-50 text-slate-400' },
+  NOT_APPLICABLE: { box: 'border-slate-200 bg-slate-50', badge: 'bg-slate-100 text-slate-500' },
+  NOT_RECORDED: { box: 'border-slate-200 bg-slate-50', badge: 'bg-slate-100 text-slate-500' },
 };
+const DONE_WORD: Record<string, string> = { EMPLOYEE: 'Submitted', HR_ACKNOWLEDGEMENT: 'Acknowledged' };
+const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
 
 export default function SubmissionLifecycle({ workflow }: { workflow: any }) {
   if (!workflow?.stages) return null;
@@ -27,8 +27,7 @@ export default function SubmissionLifecycle({ workflow }: { workflow: any }) {
       <div className="grid gap-1.5 sm:grid-cols-5">
         {workflow.stages.map((s: any, i: number) => {
           const st = STATUS_STYLE[s.status] ?? STATUS_STYLE.WAITING;
-          const when = fmtDate(s.at);
-          const deadline = fmtDate(s.deadline);
+          const waiting = s.status === 'CURRENT' || s.status === 'RETURNED';
           return (
             <div key={s.key} className={`rounded-md border px-2 py-1.5 text-[11px] leading-snug ${st.box}`}>
               <div className="flex items-center justify-between gap-1">
@@ -38,26 +37,22 @@ export default function SubmissionLifecycle({ workflow }: { workflow: any }) {
               </div>
               <div className="font-semibold text-slate-700">{s.label}</div>
               <span className={`badge !px-1.5 !py-0 mt-0.5 ${st.badge}`}>{s.statusLabel}</span>
-              {s.status !== 'NOT_IN_WORKFLOW' && (
+              {s.responsible && (
                 <div className={`mt-1 truncate ${s.responsibleKnown ? 'text-slate-600' : 'text-slate-400'}`} title={s.responsible}>
                   {s.responsible}
                 </div>
               )}
-              {when && (
-                <div className="text-slate-500">
-                  {s.status === 'RETURNED' ? 'Returned' : s.key === 'EMPLOYEE' ? 'Submitted' : 'Signed off'} {when}
+              {s.at && (
+                <div className="font-medium text-slate-700">
+                  {DONE_WORD[s.key] ?? 'Approved'} {fmtDay(s.at)}
                 </div>
               )}
               {s.ageingDays !== null && s.ageingDays !== undefined && (
                 <div className="text-slate-500">
-                  {s.status === 'DONE'
-                    ? `Took ${s.ageingDays} day${s.ageingDays === 1 ? '' : 's'}`
-                    : s.key === 'EMPLOYEE' && s.status === 'CURRENT'
-                      ? `Open ${s.ageingDays} day${s.ageingDays === 1 ? '' : 's'}`
-                      : `Waiting ${s.ageingDays} day${s.ageingDays === 1 ? '' : 's'}`}
+                  {waiting ? `${s.key === 'EMPLOYEE' && s.status === 'CURRENT' ? 'Open' : 'Waiting'} ${days(s.ageingDays)}` : `Took ${days(s.ageingDays)}`}
                 </div>
               )}
-              {deadline && <div className={s.overdue ? 'text-red-600' : 'text-slate-400'}>Deadline {deadline}</div>}
+              {s.deadline && <div className={s.overdue ? 'text-red-600' : 'text-slate-400'}>Deadline {fmtDay(s.deadline)}</div>}
               {s.note && <div className="mt-0.5 text-[10px] text-slate-400">{s.note}</div>}
             </div>
           );
@@ -65,7 +60,7 @@ export default function SubmissionLifecycle({ workflow }: { workflow: any }) {
       </div>
       <div className="mt-1 text-[11px] text-slate-400">
         {workflow.lastReminderAt
-          ? `Last submission reminder to this department: ${new Date(workflow.lastReminderAt).toLocaleString()}`
+          ? `Last submission reminder to this department: ${fmtDay(workflow.lastReminderAt)}`
           : 'No submission reminder sent to this department for this month.'}
         {' · '}Stage deadlines show only where the period has them.
       </div>

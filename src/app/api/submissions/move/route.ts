@@ -83,6 +83,11 @@ export const POST = wrap(async (req: NextRequest) => {
       where: { employeeProfileId: profile.id, submissionMonth: body.fromMonth },
       data: { submissionMonth: body.toMonth },
     });
+    // Their record is filed under the corrected month with them.
+    await tx.kpiTrailEntry.updateMany({
+      where: { kpiSubmissionId: { in: fromSubs.map((s) => s.id) } },
+      data: { submissionMonth: body.toMonth },
+    });
 
     let approvalMoved = false;
     if (fromApproval && !toApprovalConflict) {

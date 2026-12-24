@@ -4,21 +4,15 @@ import { db } from '@/lib/db';
 import { wrap, getCtx, ApiError } from '@/lib/api';
 import { canAccessProfile } from '@/lib/access';
 import { getDueAssignments, getPeriod, periodIsEditable } from '@/lib/submissions';
-import { computeScore, performanceStatus, weightedScore, normalizeManualInput } from '@/lib/scoring';
+import { normalizeManualInput } from '@/lib/scoring';
 import { logAudit } from '@/lib/audit';
 import { notifyUsers, managerUserIdsFor, complianceUserIds, submissionLink } from '@/lib/notify';
 import { rateLimit } from '@/lib/rateLimit';
 import { refreshMonthStage } from '@/lib/kpiApproval';
-import {
-  authorityOver,
-  entryStage,
-  getChainShape,
-  employeeMayEdit,
-  monthKey,
-  monthWithinWindow,
-  STAGE_LABEL,
-  Stage,
-} from '@/lib/approvals';
+import { resubmitKpi, saveEdit, scoredColumns } from '@/lib/kpiEntry';
+import { firstCycleFor, recordSubmission, reviewActors, trailKpi } from '@/lib/kpiTrail';
+import { editRefusal, isOpenKpi, mayWorkOnOpenKpi } from '@/lib/kpiWorkflow';
+import { entryStage, monthKey, monthWithinWindow, STAGE_LABEL, Stage } from '@/lib/approvals';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,7 +20,7 @@ const bodySchema = z.object({
   employeeProfileId: z.string().min(1),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   idempotencyKey: z.string().min(8).max(100),
-  /** Required when a reviewer changes a number the employee already submitted. */
+  /** One reason for every changed number, when they do not carry their own. */
   adjustmentReason: z.string().max(1000).optional(),
   entries: z
     .array(
@@ -35,15 +29,18 @@ const bodySchema = z.object({
         actualResult: z.number().finite(),
         comment: z.string().max(2000).optional(),
         version: z.number().int().optional(),
+        /** Why this KPI's submitted number is being changed. */
+        reason: z.string().max(1000).optional(),
       })
     )
     .min(1),
 });
 
 /**
- * One button per employee: validates ALL due KPIs, requires an actual
- * result and at least one attachment for every KPI, computes scores and
- * saves everything in one transaction. Idempotent and concurrency-safe.
+ * One button per employee: every KPI not submitted yet needs an actual result
+ * and at least one attachment, and goes in together, in one transaction.
+ * KPIs already in review or approved are left alone unless their own value was
+ * changed. Idempotent and concurrency-safe.
  */
 export const POST = wrap(async (req: NextRequest) => {
   const ctx = await getCtx(req);
@@ -62,16 +59,8 @@ export const POST = wrap(async (req: NextRequest) => {
   });
   if (!profile || !profile.isActive) throw new ApiError(404, 'Employee not found or inactive.');
 
-  const authority = await authorityOver(
-    {
-      profileId: ctx.profile?.id ?? null,
-      employeeId: ctx.profile?.employeeId ?? null,
-      systemRole: ctx.user.systemRole,
-      perms: ctx.perms,
-    },
-    profile.id
-  );
-  const isReviewer = authority.levels.length > 0;
+  const actor = (await reviewActors(ctx, [profile.id])).get(profile.id)!;
+  const isReviewer = actor.authority.levels.length > 0;
 
   if (!monthWithinWindow(body.month, monthKey(new Date()), isReviewer)) {
     throw new ApiError(
@@ -89,21 +78,12 @@ export const POST = wrap(async (req: NextRequest) => {
   const existingApproval = await db.submissionApproval.findUnique({
     where: { employeeProfileId_submissionMonth: { employeeProfileId: profile.id, submissionMonth: body.month } },
   });
-  const shape = await getChainShape(profile.id);
 
   const dueAssignments = await getDueAssignments(body.month, [profile.id]);
   if (dueAssignments.length === 0) throw new ApiError(400, 'No KPIs are due for this employee in this month.');
 
   const entriesByAssignment = new Map(body.entries.map((e) => [e.kpiAssignmentId, e]));
 
-  // 1) Every due KPI must have an actual result
-  const missingResults = dueAssignments.filter((a) => !entriesByAssignment.has(a.id));
-  if (missingResults.length > 0) {
-    throw new ApiError(
-      400,
-      `Missing actual results for: ${missingResults.map((a) => a.kpi.kpiCode).join(', ')}`
-    );
-  }
   // Reject entries that do not belong to this employee/month
   for (const e of body.entries) {
     if (!dueAssignments.some((a) => a.id === e.kpiAssignmentId)) {
@@ -111,7 +91,6 @@ export const POST = wrap(async (req: NextRequest) => {
     }
   }
 
-  // 2) Every KPI must have at least one attachment (uploaded beforehand onto the draft/existing submission)
   const existingSubs = await db.kpiSubmission.findMany({
     where: {
       submissionMonth: body.month,
@@ -120,203 +99,166 @@ export const POST = wrap(async (req: NextRequest) => {
     include: { _count: { select: { attachments: { where: { kind: 'EVIDENCE' } } } } },
   });
   const subByAssignment = new Map(existingSubs.map((s) => [s.kpiAssignmentId, s]));
-  const missingAttachments = dueAssignments.filter(
-    (a) => (subByAssignment.get(a.id)?._count.attachments ?? 0) === 0
-  );
+
+  // Idempotency: if this exact request was already processed, return success.
+  if (existingSubs.some((s) => s.idempotencyKey === body.idempotencyKey)) {
+    return NextResponse.json({ ok: true, idempotent: true });
+  }
+
+  // What pressing Submit means for each KPI:
+  //   first   - never submitted: it enters the approval chain;
+  //   again   - rejected and open: it goes back in, starting a new cycle;
+  //   edited  - in review with a different number or comment: corrected in place;
+  //   (none)  - in review or approved and unchanged: not touched at all, so its
+  //             approvals and their dates stay exactly as they are.
+  type Existing = (typeof existingSubs)[number];
+  const first: { a: (typeof dueAssignments)[number]; existing: Existing | null }[] = [];
+  const again: { a: (typeof dueAssignments)[number]; existing: Existing }[] = [];
+  const edited: { a: (typeof dueAssignments)[number]; existing: Existing }[] = [];
+  const mayCorrect = mayWorkOnOpenKpi(actor.isOwner, actor.facts, actor.isAdmin);
+  for (const a of dueAssignments) {
+    const existing = subByAssignment.get(a.id) ?? null;
+    const entry = entriesByAssignment.get(a.id);
+    if (!existing || existing.submissionStatus === 'DRAFT') {
+      first.push({ a, existing });
+      continue;
+    }
+    if (!entry) continue;
+    if (isOpenKpi(existing)) {
+      if (mayCorrect) again.push({ a, existing });
+      continue;
+    }
+    const changed =
+      normalizeManualInput(entry.actualResult) !== existing.actualResult ||
+      (entry.comment !== undefined && entry.comment !== existing.comment);
+    if (!changed) continue;
+    const refusal = editRefusal(actor, existing, a.kpi.kpiCode, editable);
+    if (refusal) throw new ApiError(refusal.status, refusal.message);
+    edited.push({ a, existing });
+  }
+  if (first.length + again.length + edited.length === 0) {
+    throw new ApiError(
+      409,
+      existingApproval?.stage === 'APPROVED'
+        ? 'These results are approved and can no longer be changed.'
+        : 'Nothing to submit - every KPI is already in review and none of the values changed.'
+    );
+  }
+
+  // 1) Every KPI being submitted for the first time must have an actual result
+  const missingResults = first.filter(({ a }) => !entriesByAssignment.has(a.id));
+  if (missingResults.length > 0) {
+    throw new ApiError(400, `Missing actual results for: ${missingResults.map(({ a }) => a.kpi.kpiCode).join(', ')}`);
+  }
+
+  // 2) ... and, like a resubmitted one, at least one attachment (uploaded beforehand)
+  const missingAttachments = [...first, ...again].filter(({ existing }) => (existing?._count.attachments ?? 0) === 0);
   if (missingAttachments.length > 0) {
     throw new ApiError(
       400,
-      `Attachment required for: ${missingAttachments.map((a) => a.kpi.kpiCode).join(', ')}`,
+      `Attachment required for: ${missingAttachments.map(({ a }) => a.kpi.kpiCode).join(', ')}`,
       'MISSING_ATTACHMENTS'
     );
   }
 
-  // The employee keeps control of a KPI until the first reviewer signs it off (or
-  // it is sent back to them). Once EVERY submitted KPI has moved past that point
-  // there is nothing left for them to change.
-  if (!isReviewer) {
-    const submitted = existingSubs.filter((s) => s.submissionStatus !== 'DRAFT');
-    if (submitted.length > 0 && submitted.every((s) => !employeeMayEdit(s, shape))) {
-      throw new ApiError(
-        409,
-        existingApproval?.stage === 'APPROVED'
-          ? 'These results are approved and can no longer be changed.'
-          : 'A reviewer has already approved these results, so they can no longer be changed. Ask your manager to send them back if something is wrong.'
-      );
-    }
-  }
-
-  // A reviewer who changes a number the employee already submitted must say why.
-  const adjustedCodes = isReviewer
-    ? dueAssignments
-        .filter((a) => {
-          const ex = subByAssignment.get(a.id);
-          return (
-            ex &&
-            ex.submissionStatus !== 'DRAFT' &&
-            normalizeManualInput(entriesByAssignment.get(a.id)!.actualResult) !== ex.actualResult
-          );
-        })
-        .map((a) => a.kpi.kpiCode)
-    : [];
-  const reason = (body.adjustmentReason ?? '').trim();
-  if (adjustedCodes.length > 0 && reason.length < 3) {
+  // 3) Changing a number that was already submitted needs a reason for each KPI.
+  const reasonFor = (assignmentId: string) =>
+    (entriesByAssignment.get(assignmentId)?.reason ?? body.adjustmentReason ?? '').trim();
+  const unexplained = [...again, ...edited].filter(
+    ({ a, existing }) =>
+      normalizeManualInput(entriesByAssignment.get(a.id)!.actualResult) !== existing.actualResult && reasonFor(a.id).length < 3
+  );
+  if (unexplained.length > 0) {
     throw new ApiError(
       400,
-      `A justification is required when you change a submitted result (${adjustedCodes.join(', ')}).`,
+      `A reason is required when you change a submitted result (${unexplained.map(({ a }) => a.kpi.kpiCode).join(', ')}).`,
       'ADJUSTMENT_REASON_REQUIRED'
     );
   }
 
-  // Idempotency: if this exact request was already processed, return success.
-  const alreadyProcessed =
-    existingSubs.length > 0 && existingSubs.every((s) => s.idempotencyKey === body.idempotencyKey);
-  if (alreadyProcessed && existingSubs.length === dueAssignments.length) {
-    return NextResponse.json({ ok: true, idempotent: true });
+  // Optimistic concurrency: reject when a row changed since the client loaded it.
+  for (const { a, existing } of [...first, ...again, ...edited]) {
+    const entry = entriesByAssignment.get(a.id)!;
+    if (existing && entry.version !== undefined && existing.version !== entry.version) {
+      throw new ApiError(409, `${a.kpi.kpiCode} was modified by someone else. Refresh and try again.`);
+    }
   }
 
-  const onBehalf = !ctx.profile || ctx.profile.id !== profile.id;
+  const onBehalf = !actor.isOwner;
   const belowThresholdCodes: string[] = [];
-  const isUpdate = existingSubs.some((s) => s.submissionStatus !== 'DRAFT');
+  const isUpdate = first.length === 0;
 
-  // Where this month enters the approval chain. A manager who keys the numbers
-  // in has effectively reviewed them already, so their own level is skipped.
-  // It has to land on every KPI row as well as on the month: approval lives on
-  // the individual KPI, and a row left on its default PENDING_LINE_MANAGER
-  // while the month said "awaiting compliance" made the month-level button
-  // offer an approval the rows could not take - it took two clicks to get
-  // through.
-  const stage = entryStage({ submitterLevels: authority.levels, ...shape });
-  const changeLog: string[] = [];
+  // Where a submission enters the approval chain. A manager who keys the
+  // numbers in has effectively reviewed them already, so their own level is
+  // skipped (and recorded as theirs - see recordSubmission).
+  const stage = entryStage({ submitterLevels: actor.authority.levels, ...actor.shape });
+  let monthStage: Stage = stage;
 
   await db.$transaction(async (tx) => {
-    for (const a of dueAssignments) {
+    // The month's own record is opened once and never emptied again: the
+    // sign-offs on it are earlier people's, not this submission's to remove.
+    const approval =
+      existingApproval ??
+      (await tx.submissionApproval.create({
+        data: { employeeProfileId: profile.id, submissionMonth: body.month, stage, submittedByUserId: ctx.user.id },
+      }));
+
+    for (const { a, existing } of first) {
       const entry = entriesByAssignment.get(a.id)!;
-      const existing = subByAssignment.get(a.id);
-
-      // Optimistic concurrency: reject when the row changed since the client loaded it.
-      if (existing && entry.version !== undefined && existing.version !== entry.version) {
-        throw new ApiError(
-          409,
-          `${a.kpi.kpiCode} was modified by someone else. Refresh and try again.`
-        );
-      }
-      if (existing && existing.submissionStatus === 'LOCKED') {
-        if (!isReviewer) continue; // approved KPIs are simply left as they are
-        throw new ApiError(409, `${a.kpi.kpiCode} is locked and cannot be edited.`);
-      }
-      // The employee's own resubmission only touches KPIs still theirs; the ones a
-      // reviewer has already signed off are left exactly where they are.
-      if (existing && !isReviewer && !employeeMayEdit(existing, shape)) continue;
-
-      const actual = normalizeManualInput(entry.actualResult);
-      const score = computeScore({
-        variance: a.kpi.varianceIndicator as 'U' | 'D',
-        actual,
-        target: a.target,
-        matrixType: a.kpi.matrixType as 'UNIT' | 'TIME' | 'PERCENTAGE',
-      });
-      const perf = performanceStatus(a.kpi.varianceIndicator as 'U' | 'D', actual, a.target, a.threshold);
-      if (perf === 'BELOW_THRESHOLD') belowThresholdCodes.push(a.kpi.kpiCode);
-      const weighted = weightedScore(score, a.weight);
-
-      if (existing && existing.submissionStatus !== 'DRAFT' && existing.actualResult !== actual) {
-        changeLog.push(`${a.kpi.kpiCode}: ${existing.actualResult} -> ${actual}`);
-      }
-      const adjusted = !!existing && existing.submissionStatus !== 'DRAFT' && isReviewer && existing.actualResult !== actual;
-
-      const snapshot = {
-        targetAtSubmission: a.target,
-        thresholdAtSubmission: a.threshold,
-        weightAtSubmission: a.weight,
+      const scored = scoredColumns(a, normalizeManualInput(entry.actualResult), a);
+      if (scored.performanceStatus === 'BELOW_THRESHOLD') belowThresholdCodes.push(a.kpi.kpiCode);
+      const data = {
+        ...scored,
+        submissionStatus: 'SUBMITTED',
+        stage,
+        comment: entry.comment ?? existing?.comment ?? '',
+        submittedByUserId: ctx.user.id,
+        submittedOnBehalfOfEmployee: onBehalf,
+        idempotencyKey: body.idempotencyKey,
+        submittedAt: new Date(),
       };
-      if (existing) {
-        await tx.kpiSubmission.update({
-          where: { id: existing.id },
-          data: {
-            ...(adjusted
-              ? {
-                  originalActualResult: existing.originalActualResult ?? existing.actualResult,
-                  adjustmentReason: reason,
-                  adjustedByUserId: ctx.user.id,
-                }
-              : {}),
-            ...snapshot,
-            actualResult: actual,
-            normalizedActualResult: actual,
-            calculatedScore: score,
-            weightedScore: weighted,
-            submissionStatus: existing.submissionStatus === 'DRAFT' ? 'SUBMITTED' : 'UPDATED',
-            // A fresh set of numbers needs fresh sign-offs - same as the month.
-            stage,
-            performanceStatus: perf,
-            comment: entry.comment ?? existing.comment,
-            submittedByUserId: ctx.user.id,
-            submittedOnBehalfOfEmployee: onBehalf,
-            version: { increment: 1 },
-            idempotencyKey: body.idempotencyKey,
-            submittedAt: existing.submissionStatus === 'DRAFT' ? new Date() : existing.submittedAt,
-          },
-        });
-      } else {
-        await tx.kpiSubmission.create({
-          data: {
-            employeeProfileId: profile.id,
-            kpiAssignmentId: a.id,
-            submissionMonth: body.month,
-            ...snapshot,
-            actualResult: actual,
-            normalizedActualResult: actual,
-            calculatedScore: score,
-            weightedScore: weighted,
-            submissionStatus: 'SUBMITTED',
-            stage,
-            performanceStatus: perf,
-            comment: entry.comment ?? '',
-            submittedByUserId: ctx.user.id,
-            submittedOnBehalfOfEmployee: onBehalf,
-            version: 1,
-            idempotencyKey: body.idempotencyKey,
-          },
-        });
-      }
+      const saved = existing
+        ? await tx.kpiSubmission.update({ where: { id: existing.id }, data: { ...data, version: { increment: 1 } } })
+        : await tx.kpiSubmission.create({
+            data: {
+              employeeProfileId: profile.id,
+              kpiAssignmentId: a.id,
+              submissionMonth: body.month,
+              ...data,
+              version: 1,
+              cycle: await firstCycleFor(tx, a.id, body.month),
+            },
+          });
+      await recordSubmission(tx, trailKpi(saved, a.kpi.kpiCode), actor, stage);
     }
 
-    // Open (or re-open) the approval chain for this employee-month.
-    const approval = await tx.submissionApproval.upsert({
-      where: { employeeProfileId_submissionMonth: { employeeProfileId: profile.id, submissionMonth: body.month } },
-      create: {
-        employeeProfileId: profile.id,
-        submissionMonth: body.month,
-        stage,
-        submittedByUserId: ctx.user.id,
-      },
-      update: {
-        stage,
-        submittedByUserId: ctx.user.id,
-        submittedAt: new Date(),
-        // A fresh set of numbers needs fresh sign-offs.
-        lineManagerUserId: null, lineManagerAt: null,
-        departmentManagerUserId: null, departmentManagerAt: null,
-        complianceUserId: null, complianceAt: null,
-      },
-    });
-    await refreshMonthStage(tx, profile.id, body.month);
-    await tx.approvalEvent.create({
-      data: {
-        approvalId: approval.id,
-        action: isUpdate ? 'VALUES_EDITED' : 'SUBMITTED',
-        stage,
-        userId: ctx.user.id,
-        comment: [
-          onBehalf ? `Entered by ${ctx.user.fullName} on behalf of the employee.` : '',
-          changeLog.length > 0 ? `Changed: ${changeLog.join('; ')}.` : '',
-          adjustedCodes.length > 0 ? `Justification: ${reason}` : '',
-        ]
-          .filter(Boolean)
-          .join(' '),
-      },
-    });
+    for (const { a, existing } of [...again, ...edited]) {
+      const entry = entriesByAssignment.get(a.id)!;
+      const actual = normalizeManualInput(entry.actualResult);
+      const comment = entry.comment !== undefined && entry.comment !== existing.comment ? entry.comment : undefined;
+      if (actual !== existing.actualResult || comment !== undefined) {
+        const r = await saveEdit(tx, ctx, actor, existing, a, approval.id, {
+          ...(actual !== existing.actualResult ? { actual } : {}),
+          comment,
+          reason: actual !== existing.actualResult ? reasonFor(a.id) : '',
+        });
+        if (r.scored?.performanceStatus === 'BELOW_THRESHOLD') belowThresholdCodes.push(a.kpi.kpiCode);
+      }
+    }
+    for (const { a, existing } of again) await resubmitKpi(tx, ctx, actor, existing, a.kpi.kpiCode, approval.id);
+
+    if (first.length > 0) {
+      await tx.approvalEvent.create({
+        data: {
+          approvalId: approval.id,
+          action: 'SUBMITTED',
+          stage,
+          userId: ctx.user.id,
+          comment: onBehalf ? `Entered by ${ctx.user.fullName} on behalf of the employee.` : '',
+        },
+      });
+    }
+    monthStage = (await refreshMonthStage(tx, profile.id, body.month)) ?? stage;
 
     await logAudit(tx, {
       userId: ctx.user.id,
@@ -326,7 +268,9 @@ export const POST = wrap(async (req: NextRequest) => {
       newValues: {
         employeeId: profile.employeeId,
         month: body.month,
-        kpiCount: dueAssignments.length,
+        kpiCount: first.length,
+        ...(again.length ? { resubmitted: again.map(({ a }) => a.kpi.kpiCode) } : {}),
+        ...(edited.length ? { edited: edited.map(({ a }) => a.kpi.kpiCode) } : {}),
         onBehalf,
         approvalStage: stage,
       },
@@ -351,7 +295,7 @@ export const POST = wrap(async (req: NextRequest) => {
     await notifyUsers(tx, managerIds, {
       type: isUpdate ? 'SUBMISSION_UPDATED' : 'SUBMISSION_COMPLETED',
       title: isUpdate ? 'Submission updated - approval needed' : 'Submission awaiting your approval',
-      message: `${profile.fullName} (${profile.employeeId}) ${isUpdate ? 'updated' : 'submitted'} KPI results for ${body.month}. Stage: ${STAGE_LABEL[stage]}.`,
+      message: `${profile.fullName} (${profile.employeeId}) ${isUpdate ? 'updated' : 'submitted'} KPI results for ${body.month}. Stage: ${STAGE_LABEL[monthStage]}.`,
       entityType: 'EmployeeProfile',
       entityId: profile.id,
       link: submissionLink(body.month, profile.id),
@@ -360,7 +304,7 @@ export const POST = wrap(async (req: NextRequest) => {
     await notifyUsers(tx, complianceIds, {
       type: 'SUBMISSION_COMPLETED',
       title: 'New KPI submission',
-      message: `${profile.fullName} (${profile.employeeId}, ${profile.department?.name ?? 'no department'}) submitted results for ${body.month}. Stage: ${STAGE_LABEL[stage]}.`,
+      message: `${profile.fullName} (${profile.employeeId}, ${profile.department?.name ?? 'no department'}) submitted results for ${body.month}. Stage: ${STAGE_LABEL[monthStage]}.`,
       entityType: 'EmployeeProfile',
       entityId: profile.id,
       link: submissionLink(body.month, profile.id),

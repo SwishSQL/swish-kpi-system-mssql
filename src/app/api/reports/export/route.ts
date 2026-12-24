@@ -5,6 +5,7 @@ import { getVisibleScope } from '@/lib/access';
 import { logAudit } from '@/lib/audit';
 import { getDueAssignments, getVacationingEmployeeIds, configForMonth } from '@/lib/submissions';
 import { STAGE_LABEL, type Stage } from '@/lib/approvals';
+import { fmtDay } from '@/lib/dates';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,7 +87,7 @@ export const GET = wrap(async (req: NextRequest) => {
       s?.comment ?? '',
       s?._count.attachments ?? 0,
       s?.submittedBy?.fullName ?? '',
-      s?.submittedAt.toISOString() ?? '',
+      fmtDay(s?.submittedAt) ?? '',
       s?.updatedAt.toISOString() ?? '',
     ];
   });
