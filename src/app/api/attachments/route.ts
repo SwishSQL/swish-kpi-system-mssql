@@ -12,9 +12,30 @@ import {
 } from '@/lib/storage';
 import { logAudit } from '@/lib/audit';
 import { authorityOver, getChainShape, employeeMayEdit } from '@/lib/approvals';
+import { firstCycleFor, reviewActors } from '@/lib/kpiTrail';
+import { isOpenKpi, mayWorkOnOpenKpi } from '@/lib/kpiWorkflow';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+/**
+ * A rejected KPI stays correctable - evidence included - for the employee and
+ * their managers even when its month has been closed since.
+ */
+async function openForCorrection(
+  ctx: Awaited<ReturnType<typeof getCtx>>,
+  employeeProfileId: string,
+  kpiAssignmentId: string,
+  submissionMonth: string
+): Promise<boolean> {
+  const sub = await db.kpiSubmission.findUnique({
+    where: { kpiAssignmentId_submissionMonth: { kpiAssignmentId, submissionMonth } },
+    select: { submissionStatus: true },
+  });
+  if (!isOpenKpi(sub)) return false;
+  const actor = (await reviewActors(ctx, [employeeProfileId])).get(employeeProfileId);
+  return !!actor && mayWorkOnOpenKpi(actor.isOwner, actor.facts, actor.isAdmin);
+}
 
 /**
  * Upload one attachment for a KPI (assignment + month). Creates a DRAFT
@@ -58,7 +79,7 @@ export const POST = wrap(async (req: NextRequest) => {
     if (authority.levels.length === 0) {
       throw new ApiError(403, 'Only a reviewer can attach a file to a rejection.');
     }
-  } else {
+  } else if (!(await openForCorrection(ctx, assignment.employeeProfileId, kpiAssignmentId, month))) {
     const period = await getPeriod(month);
     const editable = periodIsEditable(period);
     if (!editable.editable) throw new ApiError(409, editable.reason || 'This month is not editable.');
@@ -114,6 +135,7 @@ export const POST = wrap(async (req: NextRequest) => {
             submissionStatus: 'DRAFT',
             performanceStatus: 'BELOW_THRESHOLD',
             submittedByUserId: ctx.user.id,
+            cycle: await firstCycleFor(tx, kpiAssignmentId, month),
           },
         })),
         _count: { attachments: 0 },

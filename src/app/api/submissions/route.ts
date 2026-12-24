@@ -13,11 +13,15 @@ import {
 } from '@/lib/submissions';
 import { employeeFinalScore } from '@/lib/scoring';
 import { buildSubmissionLifecycle } from '@/lib/submissionLifecycle';
+import { kuwaitDay, toDay } from '@/lib/dates';
+import { factsFor, reviewActors } from '@/lib/kpiTrail';
+import { joinRecord, replayOldEvents, type OldEvent } from '@/lib/kpiTrailReplay';
+import { buildKpiHistory, buildKpiStages, editRefusal, isOpenKpi, mayWorkOnOpenKpi } from '@/lib/kpiWorkflow';
+import { noticeResult, RESENDABLE } from '@/lib/rejectionNotice';
 import {
   authorityIn,
   loadAuthorityContext,
   actionableLevel,
-  employeeMayEdit,
   monthKey,
   monthWithinWindow,
   STAGE_LABEL,
@@ -296,7 +300,7 @@ export const GET = wrap(async (req: NextRequest) => {
 
   const pagination = { page: safePage, pageSize, totalPages, totalEmployees };
   if (pageProfiles.length === 0) {
-    return NextResponse.json({ period, editable, employees: [], pagination, departmentTabs, canSendReminders });
+    return NextResponse.json({ period, editable, employees: [], pagination, departmentTabs, canSendReminders, canAcknowledge: ctx.perms.has('submissions.hr_acknowledge') });
   }
 
   const profileIds = pageProfiles.map((p) => p.id);
@@ -304,7 +308,8 @@ export const GET = wrap(async (req: NextRequest) => {
     getDueAssignments(monthKey, profileIds),
     getVacationingEmployeeIds(monthKey, profileIds),
   ]);
-  const [submissions, approvals] = await Promise.all([
+  const canAcknowledge = ctx.perms.has('submissions.hr_acknowledge');
+  const [submissions, approvals, trail, notices, monthResults] = await Promise.all([
     db.kpiSubmission.findMany({
       where: { submissionMonth: monthKey, kpiAssignmentId: { in: assignments.map((a) => a.id) } },
       include: {
@@ -315,7 +320,46 @@ export const GET = wrap(async (req: NextRequest) => {
     db.submissionApproval.findMany({
       where: { submissionMonth: monthKey, employeeProfileId: { in: profileIds } },
     }),
+    // The dated record of every KPI on the page, earlier cycles included.
+    db.kpiTrailEntry.findMany({
+      where: { submissionMonth: monthKey, employeeProfileId: { in: profileIds } },
+      orderBy: { createdAt: 'asc' },
+    }),
+    db.rejectionNotice.findMany({
+      where: { submissionMonth: monthKey, employeeProfileId: { in: profileIds } },
+      orderBy: { createdAt: 'desc' },
+    }),
+    // Every result of the month, those under an assignment replaced since included.
+    db.kpiSubmission.findMany({
+      where: { submissionMonth: monthKey, employeeProfileId: { in: profileIds }, submissionStatus: { not: 'DRAFT' } },
+      include: {
+        submittedBy: { select: { fullName: true } },
+        kpiAssignment: { select: { kpi: { select: { kpiCode: true } } } },
+      },
+    }),
   ]);
+  // Steps taken before KPIs had a record of their own, from the approval history.
+  const since = await db.systemSetting.findUnique({ where: { key: 'kpi_trail_since' } });
+  const oldEvents = await db.approvalEvent.findMany({
+    where: {
+      approvalId: { in: approvals.map((a) => a.id) },
+      OR: [{ createdAt: { lt: new Date(since?.value ?? 0) } }, { action: 'REVERTED' }],
+    },
+    include: { user: { select: { fullName: true, systemRole: true, employeeProfile: { select: { id: true, employeeId: true } } } } },
+    orderBy: { createdAt: 'asc' },
+  });
+  const oldEventsByApproval = new Map<string, typeof oldEvents>();
+  for (const e of oldEvents) {
+    const list = oldEventsByApproval.get(e.approvalId) ?? [];
+    list.push(e);
+    oldEventsByApproval.set(e.approvalId, list);
+  }
+  const trailByAssignment = new Map<string, typeof trail>();
+  for (const t of trail) {
+    const list = trailByAssignment.get(t.kpiAssignmentId) ?? [];
+    list.push(t);
+    trailByAssignment.set(t.kpiAssignmentId, list);
+  }
   const approvalByProfile = new Map(approvals.map((a) => [a.employeeProfileId, a]));
 
   // Why a KPI was sent back (shown to the person it went back to) and who
@@ -342,11 +386,11 @@ export const GET = wrap(async (req: NextRequest) => {
   }
   // The discussion on each KPI: every approval-trail entry that carries words,
   // oldest first. Read from events that already exist - nothing new is stored.
-  const discussionBySub = new Map<string, { action: string; byName: string | null; text: string; at: Date }[]>();
+  const discussionBySub = new Map<string, { action: string; byName: string | null; text: string; at: string }[]>();
   for (const e of [...reviewEvents].reverse()) {
     if (!e.kpiSubmissionId || !e.comment.trim()) continue;
     const list = discussionBySub.get(e.kpiSubmissionId) ?? [];
-    list.push({ action: e.action, byName: e.user?.fullName ?? null, text: e.comment, at: e.createdAt });
+    list.push({ action: e.action, byName: e.user?.fullName ?? null, text: e.comment, at: kuwaitDay(e.createdAt) });
     discussionBySub.set(e.kpiSubmissionId, list);
   }
   // Names for "waiting on", looked up once for every manager on this page.
@@ -365,21 +409,6 @@ export const GET = wrap(async (req: NextRequest) => {
     ).map((m) => [m.employeeId, m.fullName])
   );
   const adjusterName = new Map(adjusters.map((u) => [u.id, u.fullName]));
-  // Who submitted and who signed each stage off, for the workflow strip on
-  // each card - read from the approval records already loaded above.
-  const stampUserIds = new Set<string>();
-  for (const a of approvals) {
-    for (const id of [a.submittedByUserId, a.lineManagerUserId, a.departmentManagerUserId, a.complianceUserId]) {
-      if (id) stampUserIds.add(id);
-    }
-  }
-  const stampUserName = new Map(
-    (stampUserIds.size
-      ? await db.user.findMany({ where: { id: { in: [...stampUserIds] } }, select: { id: true, fullName: true } })
-      : []
-    ).map((u) => [u.id, u.fullName])
-  );
-  const nameOf = (id: string | null) => (id ? stampUserName.get(id) ?? null : null);
   const now = new Date();
 
   // Read the reporting picture once: judging authority per row re-read every
@@ -392,6 +421,8 @@ export const GET = wrap(async (req: NextRequest) => {
     perms: ctx.perms,
   };
 
+  // The manager roles the viewer really holds decide who may work on an open KPI.
+  const reviewers = await reviewActors(ctx, profileIds, authorityContext);
   const subByAssignment = new Map(submissions.map((s) => [s.kpiAssignmentId, s]));
   const profileMap = new Map(pageProfiles.map((p) => [p.id, p]));
   const submitSet = submitScope.employeeProfileIds === null ? null : new Set(submitScope.employeeProfileIds);
@@ -423,16 +454,68 @@ export const GET = wrap(async (req: NextRequest) => {
     /** Who has to act next on a KPI at this point - null when nobody does. */
     const waitingOn = (status: string, stage: string): string | null => {
       if (status === 'DRAFT' || stage === 'APPROVED') return null;
-      if (status === 'REJECTED') return `${profile.fullName} (to correct and resubmit)`;
+      if (status === 'REJECTED') return `${profile.fullName} or their managers (to correct and resubmit)`;
       if (stage === 'PENDING_LINE_MANAGER') return lineManagerName ? `${lineManagerName} (line manager)` : 'Line manager';
       if (stage === 'PENDING_DEPARTMENT_MANAGER') return deptManagerName ? `${deptManagerName} (department manager)` : 'Department manager';
       return 'Compliance';
     };
 
+    const viewer = reviewers.get(pid)!;
+    const mayCorrect = mayWorkOnOpenKpi(viewer.isOwner, viewer.facts, viewer.isAdmin);
+    const inSubmitScope = submitSet === null || submitSet.has(pid);
+
+    const history: OldEvent[] = (approval ? oldEventsByApproval.get(approval.id) ?? [] : []).map((e) => {
+      const acting = e.user?.employeeProfile ?? null;
+      return {
+        id: e.id,
+        action: e.action,
+        stage: e.stage,
+        kpiSubmissionId: e.kpiSubmissionId,
+        comment: e.comment,
+        createdAt: e.createdAt,
+        actor: {
+          name: e.user?.fullName ?? '',
+          isOwner: acting?.id === pid,
+          isAdmin: e.user?.systemRole === 'ADMIN' || e.user?.systemRole === 'SUPER_ADMIN',
+          facts: factsFor(authorityContext, acting, {
+            id: pid,
+            employeeId: profile.employeeId,
+            directManagerEmployeeId: profile.directManagerEmployeeId,
+          }),
+        },
+      };
+    });
+
+    type MonthResult = Omit<(typeof submissions)[number], 'attachments'>;
+    /** A result's steps on record, old and new, and its five stages. */
+    const recordOf = (sub: MonthResult | null, kpiCode: string, own: typeof trail) => {
+      const joined =
+        sub && sub.submissionStatus !== 'DRAFT'
+          ? joinRecord(sub, replayOldEvents(sub, kpiCode, shape, history), own)
+          : { rows: own, cycle: sub?.cycle ?? 0 };
+      const stages = buildKpiStages(
+        sub && { ...sub, cycle: joined.cycle },
+        shape,
+        joined.rows,
+        sub ? { name: sub.submittedBy?.fullName ?? null, date: sub.submittedAt, onBehalf: sub.submittedOnBehalfOfEmployee } : null
+      );
+      return { joined, stages };
+    };
+
     const rows = empAssignments.map((a) => {
       const sub = subByAssignment.get(a.id) ?? null;
       const cfg = configForMonth(a, sub);
+      const record = trailByAssignment.get(a.id) ?? [];
+      const own = sub ? record.filter((t) => t.kpiSubmissionId === sub.id) : [];
+      const { joined, stages } = recordOf(sub, a.kpi.kpiCode, own);
+      const open = isOpenKpi(sub);
+      const rejection = open ? [...own].reverse().find((t) => t.kind === 'REJECTION') ?? null : null;
+      const oldReview = sub && (open || sub.submissionStatus === 'REOPENED') ? latestReview.get(sub.id) ?? null : null;
       return {
+        // Every step on record for this KPI and month, by cycle - including
+        // those of a result that was cleared since.
+        history: buildKpiHistory([...record.filter((t) => t.kpiSubmissionId !== sub?.id), ...joined.rows], joined.cycle),
+        stages,
         assignmentId: a.id,
         kpi: {
           id: a.kpiId,
@@ -462,7 +545,7 @@ export const GET = wrap(async (req: NextRequest) => {
               version: sub.version,
               submittedByName: sub.submittedBy?.fullName ?? null,
               submittedOnBehalf: sub.submittedOnBehalfOfEmployee,
-              submittedAt: sub.submittedAt,
+              submittedAt: kuwaitDay(sub.submittedAt),
               updatedAt: sub.updatedAt,
               attachments: sub.attachments,
               // A reviewer's justification for changing the number, with the
@@ -471,15 +554,23 @@ export const GET = wrap(async (req: NextRequest) => {
               adjustmentReason: sub.adjustmentReason,
               adjustedByName: sub.adjustedByUserId ? adjusterName.get(sub.adjustedByUserId) ?? null : null,
               // Why it was sent back - only while it is still outstanding.
-              review:
-                (sub.submissionStatus === 'REJECTED' || sub.submissionStatus === 'REOPENED') && latestReview.get(sub.id)
-                  ? {
-                      kind: latestReview.get(sub.id)!.action,
-                      reason: latestReview.get(sub.id)!.comment,
-                      byName: latestReview.get(sub.id)!.user?.fullName ?? null,
-                      at: latestReview.get(sub.id)!.createdAt,
-                    }
+              review: rejection
+                ? {
+                    kind: 'REJECTED',
+                    reason: rejection.comment,
+                    byName: rejection.userName,
+                    byRole: rejection.userRole,
+                    at: toDay(rejection.actionDate),
+                  }
+                : oldReview
+                  ? { kind: oldReview.action, reason: oldReview.comment, byName: oldReview.user?.fullName ?? null, byRole: '', at: kuwaitDay(oldReview.createdAt) }
                   : null,
+              // Rejected and back for correction, and whether the viewer may
+              // correct and resubmit it.
+              open,
+              cycle: sub.cycle,
+              canResubmit: open && mayCorrect && inSubmitScope,
+              canAcknowledge: canAcknowledge && stages[4].status === 'CURRENT',
               // Each KPI carries its own place in the approval chain, so the
               // row's actions are judged against its stage, not the month's.
               stage: sub.stage,
@@ -496,8 +587,7 @@ export const GET = wrap(async (req: NextRequest) => {
                   ? null
                   : actionableLevel(authority.levels, sub.stage as Stage),
               // Same authority as approving: whoever may sign a KPI off at its
-              // current stage may also send it back (Compliance back to the
-              // manager, a manager back to the employee).
+              // current stage may also reject it.
               canReject:
                 sub.submissionStatus !== 'DRAFT' &&
                 sub.submissionStatus !== 'REJECTED' &&
@@ -506,18 +596,16 @@ export const GET = wrap(async (req: NextRequest) => {
               canRevert:
                 authority.isAdmin &&
                 sub.submissionStatus !== 'DRAFT' &&
+                !open &&
                 sub.stage !== 'PENDING_LINE_MANAGER',
               // An admin may correct any KPI at any stage, even in a closed or
               // locked month (the save route already allows it - the Edit button
               // used to vanish after "Back one stage" on an old month). Everyone
               // else only while the month is open and the KPI is theirs to act on.
               canEdit:
-                authority.isAdmin ||
-                (editable.editable &&
-                  sub.stage !== 'APPROVED' &&
-                  (authority.levels.length > 0
-                    ? sub.submissionStatus !== 'REJECTED' && !!actionableLevel(authority.levels, sub.stage as Stage)
-                    : employeeMayEdit(sub, shape))),
+                sub.submissionStatus !== 'DRAFT' &&
+                inSubmitScope &&
+                editRefusal(viewer, sub, a.kpi.kpiCode, editable) === null,
             }
           : null,
       };
@@ -554,36 +642,28 @@ export const GET = wrap(async (req: NextRequest) => {
         ? { totalWeight: 0, weightsValid: true }
         : employeeFinalScore(rows.map((r) => ({ score: 0, weight: r.weight })));
 
-    // Employee -> line manager -> department manager -> compliance, from the
-    // records above. Display only; nothing here acts on the month.
-    const empSubs = empAssignments
-      .map((a) => subByAssignment.get(a.id))
-      .filter((s): s is NonNullable<typeof s> => !!s);
-    const returnedAt = empSubs
-      .filter((s) => s.submissionStatus === 'REJECTED')
-      .map((s) => latestReview.get(s.id)?.createdAt ?? null)
-      .filter((d): d is Date => !!d)
-      .sort((x, y) => y.getTime() - x.getTime())[0] ?? null;
+    // Employee -> line manager -> department manager -> compliance -> HR, from
+    // the record of each KPI. Display only; nothing here acts on the month.
+    const submitted = rows.filter((r) => r.submission && r.submission.submissionStatus !== 'DRAFT');
+    // Results under an assignment that was replaced since are not listed below,
+    // but they are part of what was approved for this month.
+    const listed = new Set(rows.map((r) => r.submission?.id));
+    const replaced = monthResults
+      .filter((x) => x.employeeProfileId === pid && !listed.has(x.id))
+      .map((x) => ({
+        stages: recordOf(x, x.kpiAssignment.kpi.kpiCode, trail.filter((t) => t.kpiSubmissionId === x.id)).stages,
+        open: isOpenKpi(x),
+        openedOn: null,
+      }));
     const workflow = buildSubmissionLifecycle({
       now,
       employeeName: profile.fullName,
-      submittedByName: nameOf(approval?.submittedByUserId ?? null),
-      hasDraft: empSubs.some((s) => s.submissionStatus === 'DRAFT'),
-      returnedToEmployee: empSubs.some((s) => s.submissionStatus === 'REJECTED'),
-      returnedAt,
-      reopenedForReview: empSubs.some((s) => s.submissionStatus === 'REOPENED'),
-      approval: approval
-        ? {
-            stage: approval.stage,
-            submittedAt: approval.submittedAt,
-            lineManagerAt: approval.lineManagerAt,
-            departmentManagerAt: approval.departmentManagerAt,
-            complianceAt: approval.complianceAt,
-            lineManagerByName: nameOf(approval.lineManagerUserId),
-            departmentManagerByName: nameOf(approval.departmentManagerUserId),
-            complianceByName: nameOf(approval.complianceUserId),
-          }
-        : null,
+      hasDraft: rows.some((r) => r.submission?.submissionStatus === 'DRAFT'),
+      dueCount: rows.length,
+      kpis: [
+        ...submitted.map((r) => ({ stages: r.stages, open: r.submission!.open, openedOn: r.submission!.review?.at ?? null })),
+        ...replaced,
+      ],
       hasLineManager: shape.hasLineManager,
       lineManagerName,
       hasDepartmentManager: shape.hasDepartmentManager,
@@ -591,6 +671,7 @@ export const GET = wrap(async (req: NextRequest) => {
       period,
       lastReminderAt: profile.departmentId ? lastReminderByDept.get(profile.departmentId) ?? null : null,
     });
+    const newRows = rows.some((r) => !r.submission || r.submission.submissionStatus === 'DRAFT');
 
     employees.push({
       profile: {
@@ -609,10 +690,6 @@ export const GET = wrap(async (req: NextRequest) => {
         ? {
             stage: approval.stage,
             stageLabel: STAGE_LABEL[approval.stage as Stage],
-            submittedAt: approval.submittedAt,
-            lineManagerAt: approval.lineManagerAt,
-            departmentManagerAt: approval.departmentManagerAt,
-            complianceAt: approval.complianceAt,
           }
         : null,
       workflow,
@@ -627,17 +704,32 @@ export const GET = wrap(async (req: NextRequest) => {
       canMarkVacation: authority.levels.length > 0 || authority.isAdmin,
       totalWeight,
       weightsValid,
-      canSubmit:
+      // Submit is for KPIs that have never been submitted. What is already in
+      // review is changed through its own Edit, and a rejected KPI goes back in
+      // through Resubmit - so neither can disturb the others' approvals.
+      canSubmit: editable.editable && inSubmitScope && newRows,
+      // Once anything is under review only a reviewer may clear it.
+      canClearMonth:
         editable.editable &&
-        (submitSet === null || submitSet.has(pid)) &&
-        // Staff keep control of whatever no reviewer has signed off yet (and of
-        // anything sent back to them); once every KPI has moved on, it is the
-        // reviewer's.
-        (approval === null ||
-          authority.levels.length > 0 ||
-          authority.isAdmin ||
-          rows.some((r) => r.submission?.canEdit)) &&
+        inSubmitScope &&
+        (approval === null || authority.levels.length > 0 || authority.isAdmin) &&
         approval?.stage !== 'APPROVED',
+      openCount: rows.filter((r) => r.submission?.open).length,
+      resubmitIds: rows.filter((r) => r.submission?.canResubmit).map((r) => r.submission!.id),
+      acknowledgeCount: rows.filter((r) => r.submission?.canAcknowledge).length,
+      // Rejection emails of this month and what became of them - for reviewers.
+      notices:
+        authority.levels.length > 0
+          ? notices
+              .filter((n) => n.employeeProfileId === pid)
+              .map((n) => ({
+                ...noticeResult(n),
+                sentAt: n.sentAt ? kuwaitDay(n.sentAt) : null,
+                kpiCodes: (JSON.parse(n.kpis) as { kpiCode: string }[]).map((k) => k.kpiCode),
+                rejectedOn: toDay(n.rejectionDate),
+                canSend: RESENDABLE.includes(n.status),
+              }))
+          : [],
       hasExisting: rows.some((r) => r.submission && r.submission.submissionStatus !== 'DRAFT'),
     });
   }
@@ -651,5 +743,6 @@ export const GET = wrap(async (req: NextRequest) => {
     pagination,
     departmentTabs,
     canSendReminders,
+    canAcknowledge,
   });
 });

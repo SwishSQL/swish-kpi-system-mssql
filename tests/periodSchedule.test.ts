@@ -14,7 +14,7 @@ import {
 const at = (y: number, m: number, d: number, h = 23, min = 59) => new Date(y, m - 1, d, h, min, 59);
 
 describe('schedule steps', () => {
-  it('lists every stage in order, with HR acknowledgement marked as not in the workflow', () => {
+  it('lists every stage in order, with HR acknowledgement as the step without a date', () => {
     expect(SCHEDULE_STEPS.map((s) => s.label)).toEqual([
       'Opens',
       'Submission deadline',
@@ -27,7 +27,7 @@ describe('schedule steps', () => {
     ]);
     const hr = SCHEDULE_STEPS.find((s) => s.label === 'HR acknowledgement')!;
     expect(hr.key).toBeNull();
-    expect(hr.notInWorkflow).toBe('Not part of the current workflow');
+    expect(hr.noDate).toBe('After Compliance approval');
   });
   it('edits exactly the five dates the update action accepts', () => {
     expect(EDITABLE_DEADLINES.map((d) => d.key)).toEqual([

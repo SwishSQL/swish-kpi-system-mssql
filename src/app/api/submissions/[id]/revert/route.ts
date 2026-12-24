@@ -5,7 +5,9 @@ import { wrap, getCtx, ApiError } from '@/lib/api';
 import { logAudit } from '@/lib/audit';
 import { notifyUsers, managerUserIdsFor, complianceUserIds, submissionLink } from '@/lib/notify';
 import { refreshMonthStage, submissionWithContext } from '@/lib/kpiApproval';
-import { stageBeforeApproval, STAGE_LABEL, Stage } from '@/lib/approvals';
+import { stageBeforeApproval, STAGE_LABEL, STAGE_ORDER, Stage } from '@/lib/approvals';
+import { supersedeStages, trailKpi } from '@/lib/kpiTrail';
+import { TRAIL_STAGES, type TrailStage } from '@/lib/kpiWorkflow';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,6 +36,9 @@ export const POST = wrap(async (req: NextRequest, { params }: { params: { id: st
 
   const submission = await submissionWithContext(params.id);
   if (!submission) throw new ApiError(404, 'Result not found.');
+  if (submission.submissionStatus === 'REJECTED') {
+    throw new ApiError(409, 'This KPI is open for correction. It re-enters the chain when it is resubmitted.');
+  }
 
   const kpiCode = submission.kpiAssignment.kpi.kpiCode;
   const currentStage = submission.stage as Stage;
@@ -67,6 +72,17 @@ export const POST = wrap(async (req: NextRequest, { params }: { params: { id: st
           : {}),
       },
     });
+
+    // The sign-offs being taken back stay on record, marked as undone.
+    const undone: TrailStage[] = [TRAIL_STAGES[STAGE_ORDER.indexOf(previousStage) + 1]];
+    if (currentStage === 'APPROVED') undone.push('HR_ACKNOWLEDGEMENT');
+    await supersedeStages(
+      tx,
+      trailKpi(submission, kpiCode),
+      undone,
+      ctx.user.fullName,
+      body.comment?.trim() || `Sent back to ${STAGE_LABEL[previousStage]}`
+    );
 
     if (approval) {
       await tx.approvalEvent.create({

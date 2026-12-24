@@ -281,6 +281,11 @@ model KpiSubmission {
   stage                       String          @default("PENDING_LINE_MANAGER")
   // NOT_STARTED | DRAFT | SUBMITTED | UPDATED | LOCKED | REJECTED | REOPENED
   submissionStatus            String          @default("SUBMITTED")
+  // Which run through the approval chain this is: 1 for the first submission,
+  // one more each time the KPI is rejected. The dates of the current run are
+  // the KpiTrailEntry rows with this number; earlier runs keep theirs.
+  // A rejected KPI is stored as REJECTED and shown as "Open" everywhere.
+  cycle                       Int             @default(1)
   // TARGET_ACHIEVED | BETWEEN_TARGET_AND_THRESHOLD | BELOW_THRESHOLD
   performanceStatus           String
   comment                     String          @default("") @db.NVarChar(Max)
@@ -379,6 +384,87 @@ model ApprovalEvent {
 
   @@index([approvalId])
   @@index([kpiSubmissionId])
+}
+
+// The dated record of one KPI's way through the workflow: who submitted,
+// approved, acknowledged, rejected or edited it, and on which day. Written
+// once and never changed or deleted - an approval that is undone is marked
+// superseded and stays readable. Deliberately without relations: the record
+// outlives a cleared result, a removed user or a renamed KPI, so the names are
+// kept as they were on the day.
+model KpiTrailEntry {
+  id                String    @id @default(cuid())
+  employeeProfileId String
+  kpiSubmissionId   String
+  kpiAssignmentId   String
+  kpiCode           String
+  submissionMonth   String // "YYYY-MM"
+  // KpiSubmission.cycle at the time
+  cycle             Int
+  // STAGE | REJECTION | EDIT | CLEARED
+  kind              String
+  // SUBMISSION | LINE_MANAGER | DEPARTMENT_MANAGER | COMPLIANCE | HR_ACKNOWLEDGEMENT
+  // (for a rejection or an edit: the stage the KPI was at)
+  stage             String
+  // DONE | NOT_APPLICABLE (the stage did not apply in this run)
+  status            String    @default("DONE")
+  userId            String?
+  userName          String?
+  // "Line Manager", "Department Manager", "Compliance", "HR", "Administrator", ...
+  userRole          String    @default("")
+  // The calendar day in Kuwait. Dates only, by requirement - no time of day.
+  actionDate        DateTime? @db.Date
+  onBehalf          Boolean   @default(false)
+  // Rejection comment, reason for editing, or why a stage did not apply
+  comment           String    @default("") @db.NVarChar(Max)
+  // Edits only: the actual value before and after
+  previousValue     Float?
+  newValue          Float?
+  // Set when the step was later undone (never deleted)
+  supersededOn      DateTime? @db.Date
+  supersededByName  String?
+  supersededNote    String    @default("")
+  // One live record per KPI, run and stage: "S:<submission>:<cycle>:<stage>".
+  // Every other row carries its own id, so nothing can be recorded twice.
+  dedupeKey         String    @unique
+  createdAt         DateTime  @default(now())
+
+  @@index([kpiSubmissionId, cycle])
+  @@index([employeeProfileId, submissionMonth])
+  @@index([kpiAssignmentId, submissionMonth])
+  @@index([submissionMonth, stage])
+}
+
+// One rejection email: one per employee per confirmed rejection, listing every
+// rejected KPI with its own comment. The unique key is what makes a repeated
+// click, a page refresh or a retry unable to send a second one.
+model RejectionNotice {
+  id                String    @id @default(cuid())
+  // "<requestId>:<employee>:<audience>"
+  dedupeKey         String    @unique
+  requestId         String
+  employeeProfileId String
+  submissionMonth   String // "YYYY-MM"
+  // EMPLOYEE (rejected by a manager) | MANAGERS (rejected by Compliance)
+  audience          String
+  rejectedByUserId  String
+  rejectedByName    String
+  rejectedByRole    String
+  rejectionDate     DateTime  @db.Date
+  // JSON text: [{ submissionId, kpiCode, kpiName, comment }]
+  kpis              String    @db.NVarChar(Max)
+  // JSON text: [{ name, email, role, problem }]
+  recipients        String    @db.NVarChar(Max)
+  subject           String    @default("")
+  // PENDING | SENDING | SENT | FAILED | NOT_SENT (nobody with a usable address)
+  status            String    @default("PENDING")
+  attempts          Int       @default(0)
+  error             String    @default("") @db.NVarChar(Max)
+  createdAt         DateTime  @default(now())
+  sentAt            DateTime?
+
+  @@index([requestId])
+  @@index([employeeProfileId, submissionMonth])
 }
 
 model Attachment {

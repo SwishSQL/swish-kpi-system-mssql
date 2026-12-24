@@ -1078,7 +1078,7 @@ export async function importSubmissions(sheet: SheetData, mapping: Record<string
     db.kpi.findMany({ select: { id: true, kpiCode: true, varianceIndicator: true, matrixType: true } }),
     db.kpiAssignment.findMany({ select: { id: true, employeeProfileId: true, kpiId: true, year: true, target: true, threshold: true, weight: true }, orderBy: { createdAt: 'desc' } }),
     db.submissionPeriod.findMany({ select: { year: true, month: true } }),
-    db.kpiSubmission.findMany({ select: { id: true, kpiAssignmentId: true, submissionMonth: true } }),
+    db.kpiSubmission.findMany({ select: { id: true, kpiAssignmentId: true, submissionMonth: true, submissionStatus: true } }),
   ]);
   const profileByEmployeeId = new Map(allProfiles.map((p) => [p.employeeId, p]));
   const kpiByCode = new Map(allKpis.map((k) => [k.kpiCode, k]));
@@ -1087,6 +1087,7 @@ export async function importSubmissions(sheet: SheetData, mapping: Record<string
     const key = `${a.employeeProfileId}|${a.kpiId}|${a.year}`;
     if (!assignmentByKey.has(key)) assignmentByKey.set(key, a);
   }
+  const openSubs = new Set(existingSubs.filter((s) => s.submissionStatus === 'REJECTED').map((s) => s.id));
   const subByKey = new Map(existingSubs.map((s) => [`${s.kpiAssignmentId}|${s.submissionMonth}`, s.id]));
 
   await db.$transaction(async (tx) => {
@@ -1156,7 +1157,8 @@ export async function importSubmissions(sheet: SheetData, mapping: Record<string
             weightedScore: weightedScore(score, assignment.weight),
             performanceStatus: perf,
             ...(comment ? { comment } : {}),
-            submissionStatus: 'UPDATED',
+            // A rejected KPI stays open until somebody resubmits it.
+            submissionStatus: openSubs.has(existingId) ? 'REJECTED' : 'UPDATED',
             version: { increment: 1 },
           },
         });

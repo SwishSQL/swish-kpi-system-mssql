@@ -6,6 +6,7 @@ import { canAccessProfile } from '@/lib/access';
 import { getPeriod, periodIsEditable } from '@/lib/submissions';
 import { logAudit } from '@/lib/audit';
 import { authorityOver, monthKey, monthWithinWindow, STAGE_LABEL, Stage } from '@/lib/approvals';
+import { recordCleared, trailKpi } from '@/lib/kpiTrail';
 import { queueMenaitechSync } from '@/lib/menaitech';
 
 export const dynamic = 'force-dynamic';
@@ -89,6 +90,16 @@ export const POST = wrap(async (req: NextRequest) => {
   const attachmentCount = submissions.reduce((sum, s) => sum + s._count.attachments, 0);
 
   await db.$transaction(async (tx) => {
+    // What was recorded about the results stays; only the results go.
+    for (const sub of submissions) {
+      if (sub.submissionStatus === 'DRAFT') continue;
+      await recordCleared(
+        tx,
+        trailKpi(sub, sub.kpiAssignment.kpi.kpiCode),
+        { userId: ctx.user.id, name: ctx.user.fullName },
+        sub.actualResult
+      );
+    }
     // Attachments and approval events cascade from these two deletes.
     await tx.kpiSubmission.deleteMany({
       where: { employeeProfileId: profile.id, submissionMonth: body.month },

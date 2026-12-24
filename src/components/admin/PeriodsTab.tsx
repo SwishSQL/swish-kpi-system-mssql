@@ -222,12 +222,12 @@ export default function PeriodsTab() {
           {SCHEDULE_STEPS.map((s, i) => (
             <li
               key={s.label}
-              className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${s.notInWorkflow ? 'border-dashed border-slate-200 text-slate-400' : 'border-slate-200 text-slate-600 bg-slate-50'}`}
-              title={s.notInWorkflow ?? s.owner}
+              className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${s.noDate ? 'border-dashed border-slate-200 text-slate-400' : 'border-slate-200 text-slate-600 bg-slate-50'}`}
+              title={s.noDate ?? s.owner}
             >
-              <span className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${s.notInWorkflow ? 'bg-slate-100 text-slate-400' : 'bg-brand-100 text-brand-700'}`}>{i + 1}</span>
+              <span className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${s.noDate ? 'bg-slate-100 text-slate-400' : 'bg-brand-100 text-brand-700'}`}>{i + 1}</span>
               <span>{s.label}</span>
-              {s.notInWorkflow && <span className="italic">· not part of the current workflow</span>}
+              {s.noDate && <span className="italic">· no deadline</span>}
             </li>
           ))}
         </ol>
@@ -282,7 +282,7 @@ export default function PeriodsTab() {
                 <div key={s.label} className="field">
                   <span className="field-label">{s.label}</span>
                   <span className="field-value text-xs">
-                    {s.key ? dateCell(p, s.key, s.key === 'lockedAt') : <span className="text-slate-400 italic">{s.notInWorkflow}</span>}
+                    {s.key ? dateCell(p, s.key, s.key === 'lockedAt') : <span className="text-slate-400 italic">{s.noDate}</span>}
                   </span>
                 </div>
               ))}
@@ -330,7 +330,7 @@ export default function PeriodsTab() {
                     <span className="text-slate-400">Compliance</span><span>{dateCell(p, 'complianceDeadlineAt')}</span>
                   </div>
                 </td>
-                <td className="table-td text-xs text-slate-400 italic max-w-[130px]">Not part of the current workflow</td>
+                <td className="table-td text-xs text-slate-400 max-w-[130px]">After Compliance approval</td>
                 <td className="table-td text-xs">{p.lockedAt ? fmtDate(p.lockedAt, true) : <span className="text-slate-400">—</span>}</td>
                 <td className="table-td whitespace-nowrap">
                   <button className="btn-secondary btn-xs mr-1" onClick={() => openSchedule(p)}>Edit schedule</button>
@@ -383,7 +383,7 @@ export default function PeriodsTab() {
             ))}
 
             <div className="text-[11.5px] text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
-              HR acknowledgement: not part of the current workflow. Opening, closing, locking and reopening stay on the
+              HR acknowledges results after Compliance approval; it has no deadline. Opening, closing, locking and reopening stay on the
               buttons in the list.
             </div>
 

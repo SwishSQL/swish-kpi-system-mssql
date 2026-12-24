@@ -23,6 +23,8 @@ export async function getVisibleScope(ctx: Ctx, forSubmit: boolean): Promise<Vis
     : { all: 'submissions.view_all', dept: 'submissions.view_department', team: 'submissions.view_team', own: 'submissions.view_own' };
 
   if (ctx.perms.has(suffix.all)) return { employeeProfileIds: null };
+  // HR acknowledges results across the company, so it has to be able to see them.
+  if (!forSubmit && ctx.perms.has('submissions.hr_acknowledge')) return { employeeProfileIds: null };
 
   const ids = new Set<string>();
 

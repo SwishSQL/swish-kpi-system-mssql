@@ -361,7 +361,7 @@ export function directionLabel(direction: string): string {
 function workflowLabel(sub: { submissionStatus: string; stage: string } | null): string {
   if (!sub) return 'Not submitted';
   if (sub.submissionStatus === 'DRAFT') return 'Evidence uploaded, not submitted';
-  if (sub.submissionStatus === 'REJECTED') return 'Returned to employee';
+  if (sub.submissionStatus === 'REJECTED') return 'Open - rejected, to be corrected';
   if (sub.submissionStatus === 'REOPENED') return 'Reopened for review';
   return STAGE_LABEL[sub.stage as Stage] ?? sub.stage;
 }
